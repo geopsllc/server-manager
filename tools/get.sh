@@ -18,7 +18,7 @@ set -euo pipefail
 # it (a command reading stdin can't swallow the rest).
 main() {
   REPO=${SM_REPO:-geopsllc/server-manager}
-  VERSION=latest
+  RELEASE=latest
   TLS_CERT=""
   TLS_KEY=""
   UNINSTALL=0
@@ -29,7 +29,7 @@ main() {
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) VERSION=${2:?--version needs a tag like v0.1.0}; shift ;;
+      --version) RELEASE=${2:?--version needs a tag like v0.1.0}; shift ;;
       --tls) TLS_CERT=${2:?--tls needs a path (or 'self-signed')}; shift ;;
       --tls-key) TLS_KEY=${2:?--tls-key needs a path}; shift ;;
       --uninstall) UNINSTALL=1 ;;
@@ -67,8 +67,9 @@ main() {
     exit 0
   fi
 
-  . /etc/os-release 2>/dev/null || true
-  [ "${ID:-}" = ubuntu ] || printf '\033[1;33mwarning:\033[0m made for Ubuntu; this is %s\n' "${PRETTY_NAME:-unknown}"
+  # Read os-release in a subshell: its variables (VERSION, ID…) must not leak in here.
+  os=$(. /etc/os-release 2>/dev/null && echo "$ID|$PRETTY_NAME")
+  [ "${os%%|*}" = ubuntu ] || printf '\033[1;33mwarning:\033[0m made for Ubuntu; this is %s\n' "${os#*|}"
 
   case "$(uname -m)" in
     x86_64) arch=x86_64 ;;
@@ -78,21 +79,21 @@ main() {
   for c in curl tar sha256sum openssl; do command -v "$c" >/dev/null || die "$c is missing (apt install $c)"; done
 
   asset="server-manager-linux-$arch.tar.gz"
-  if [ "$VERSION" = latest ]; then
+  if [ "$RELEASE" = latest ]; then
     base="https://github.com/$REPO/releases/latest/download"
   else
-    base="https://github.com/$REPO/releases/download/$VERSION"
+    base="https://github.com/$REPO/releases/download/$RELEASE"
   fi
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  say "Downloading $asset ($VERSION)"
+  say "Downloading $asset ($RELEASE)"
   curl --proto '=https' --tlsv1.2 -fsSL "$base/$asset" -o "$tmp/$asset" || die "download failed: $base/$asset"
   curl --proto '=https' --tlsv1.2 -fsSL "$base/$asset.sha256" -o "$tmp/$asset.sha256" || die "download failed: $base/$asset.sha256"
   (cd "$tmp" && sha256sum -c --quiet "$asset.sha256") || die "checksum mismatch for $asset"
   tar -xzf "$tmp/$asset" -C "$tmp"
   [ -x "$tmp/server-manager/packaging/install-root.sh" ] || die "unexpected release layout"
-  say "Installing $("$tmp/server-manager/server-manager-web" --version 2>/dev/null || echo "$VERSION")"
+  say "Installing $("$tmp/server-manager/server-manager-web" --version 2>/dev/null || echo "$RELEASE")"
 
   BIN="$tmp/server-manager" TLS_CERT="$TLS_CERT" TLS_KEY="$TLS_KEY" bash "$tmp/server-manager/packaging/install-root.sh"
 
