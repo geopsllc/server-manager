@@ -1,0 +1,1546 @@
+//! The complete RPC surface between `server-manager-web` (unprivileged) and
+//! `server-manager-agent` (root). Every privileged capability the system has
+//! is a variant of [`Request`]; there is deliberately no "run command" request.
+//!
+//! Wire format: 4-byte big-endian length prefix + JSON body, one request and one
+//! response per frame, over a Unix socket.
+
+use serde::{Deserialize, Serialize};
+
+pub mod framing;
+pub mod validate;
+
+pub const DEFAULT_AGENT_SOCKET: &str = "/run/server-manager/agent.sock";
+/// Max frame size; keeps a misbehaving peer from making us allocate unbounded memory.
+pub const MAX_FRAME: usize = 8 * 1024 * 1024;
+
+/// Opaque session token issued by the agent on successful PAM login.
+/// The web process only forwards it; the agent owns the session table, so a
+/// compromised web process still cannot act without a real user's login.
+pub type SessionToken = String;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Request {
+    /// PAM-authenticate a Linux user and open a session.
+    Login { username: String, password: String, remote_addr: Option<String> },
+    /// Re-confirm the password ("sudo mode") before destructive actions.
+    Reauth { session: SessionToken, password: String },
+    /// Check a session and refresh its idle timer.
+    Session { session: SessionToken },
+    Logout { session: SessionToken },
+
+    // --- systemd ---
+    ListUnits { session: SessionToken },
+    UnitAction { session: SessionToken, unit: String, action: UnitAction },
+    /// `systemctl reset-failed` for every unit.
+    ResetAllFailed { session: SessionToken },
+    Journal { session: SessionToken, unit: Option<String>, lines: u32 },
+
+    // --- storage ---
+    RaidStatus { session: SessionToken },
+    /// Physical disks with cached SMART data. `refresh` re-reads SMART now
+    /// (still without waking disks in standby).
+    Disks { session: SessionToken, refresh: bool },
+    /// Stored SMART counter history for one disk.
+    DiskHistory { session: SessionToken, disk: String },
+    /// Start or abort a SMART self-test.
+    SmartTest { session: SessionToken, disk: String, kind: SmartTestKind },
+    RaidAction { session: SessionToken, array: String, action: RaidAction },
+    /// Fail / remove / re-add / add / replace one member device.
+    /// `with` is the new device for `Replace`.
+    RaidMember { session: SessionToken, array: String, device: String, member_op: MemberOp, with: Option<String> },
+    /// Devices that could be added to `array` (and why others can't).
+    RaidCandidates { session: SessionToken, array: String },
+    /// Why array disks drop out: md failures and link resets in the kernel log,
+    /// error recovery control (ERC) and kernel command timeouts.
+    RaidStability { session: SessionToken },
+    /// Make a disk's error handling md-friendly: enable ERC at 7 s, or (if the drive
+    /// has none) raise the kernel timeout to 180 s. Applied now and via a udev rule.
+    FixTimeouts { session: SessionToken, disk: String },
+
+    // --- shares (smb.conf and /etc/exports, edited in place) ---
+    Shares { session: SessionToken },
+    /// Create (`original` None) or update/rename an SMB share. `etag` is the
+    /// smb.conf version the edit was based on; a changed file is refused.
+    SaveSmbShare { session: SessionToken, etag: String, original: Option<String>, share: SmbShare },
+    DeleteSmbShare { session: SessionToken, etag: String, name: String },
+    SaveNfsExport { session: SessionToken, etag: String, original: Option<String>, export: NfsExport },
+    DeleteNfsExport { session: SessionToken, etag: String, path: String },
+    /// Earlier versions of a share config file, newest first.
+    ShareBackups { session: SessionToken, file: ShareFile },
+    RestoreShareBackup { session: SessionToken, file: ShareFile, id: String },
+    /// Subdirectories of `path`, for picking a share's folder.
+    ListDirs { session: SessionToken, path: String },
+
+    // --- arrays and volumes ---
+    /// New array from blank whole disks (each gets one GPT "Linux RAID" partition).
+    CreateRaid { session: SessionToken, level: String, disks: Vec<String>, name: String },
+    GrowRaid { session: SessionToken, array: String, kind: GrowKind },
+    /// `mdadm --stop`: for inactive leftovers or arrays nothing uses.
+    StopRaid { session: SessionToken, array: String },
+    /// Erase partition table and signatures of an unused disk. `confirm` must repeat its name.
+    WipeDisk { session: SessionToken, disk: String, confirm: String },
+    Volumes { session: SessionToken },
+    MakeFs { session: SessionToken, device: String, fstype: String, label: String },
+    /// Add or update the fstab entry and mount (or remount with new options).
+    Mount { session: SessionToken, etag: String, device: String, mountpoint: String, options: String },
+    Unmount { session: SessionToken, etag: String, mountpoint: String, remove_entry: bool },
+    /// Grow the filesystem to fill its device.
+    ExpandFs { session: SessionToken, device: String },
+
+    // ---- Docker ----
+    /// Engine summary, containers (with live CPU/RAM) and Watchtower, if any.
+    Docker { session: SessionToken },
+    /// Podman: the system one and every user's rootless one, each through its
+    /// Docker-compatible API.
+    Podman { session: SessionToken },
+    ContainerDetail {
+        session: SessionToken,
+        id: String,
+        /// "" = Docker; "podman" or "podman:<user>" (see `Podman`).
+        #[serde(default)]
+        engine: String,
+    },
+    ContainerLogs {
+        session: SessionToken,
+        id: String,
+        tail: u32,
+        #[serde(default)]
+        engine: String,
+    },
+    ContainerAction {
+        session: SessionToken,
+        id: String,
+        action: ContainerOp,
+        #[serde(default)]
+        engine: String,
+    },
+    /// Pull the image of every container (not pinned by digest) so updates show up.
+    CheckUpdates { session: SessionToken },
+    /// Recreate a container with identical settings from its image tag (pulling it
+    /// first when `pull`), optionally changing its Watchtower opt-in label.
+    /// Rolls back to the old container if the new one fails to start.
+    RecreateContainer {
+        session: SessionToken,
+        id: String,
+        pull: bool,
+        watchtower: Option<bool>,
+        #[serde(default)]
+        engine: String,
+    },
+    Images {
+        session: SessionToken,
+        #[serde(default)]
+        engine: String,
+    },
+    RemoveImage {
+        session: SessionToken,
+        id: String,
+        #[serde(default)]
+        engine: String,
+    },
+    /// Remove dangling images, or every image no container uses when `all`.
+    PruneImages {
+        session: SessionToken,
+        all: bool,
+        #[serde(default)]
+        engine: String,
+    },
+    DockerVolumes { session: SessionToken },
+    RemoveDockerVolume { session: SessionToken, name: String },
+    /// Remove anonymous volumes no container uses (named ones are kept).
+    PruneDockerVolumes { session: SessionToken },
+    /// Start a one-off Watchtower run with the same settings.
+    WatchtowerRunNow { session: SessionToken },
+    /// Recreate the Watchtower container with new settings.
+    ConfigureWatchtower { session: SessionToken, settings: WatchtowerSettings },
+    /// Create and start a Watchtower container (none exists yet).
+    SetupWatchtower { session: SessionToken, image: String, settings: WatchtowerSettings },
+    /// Install Docker from Ubuntu's archive (docker.io), or start it if it's installed but stopped.
+    SetupDocker { session: SessionToken },
+    /// Per-container Watchtower opt-in/out (a label, so the container is recreated).
+    /// Docker: the Watchtower label. Podman: the Quadlet's AutoUpdate= setting.
+    SetAutoUpdate {
+        session: SessionToken,
+        id: String,
+        on: bool,
+        #[serde(default)]
+        engine: String,
+    },
+    /// A Podman's podman-auto-update.timer: "on", "off", or "run" (check now).
+    PodmanAutoUpdate { session: SessionToken, engine: String, action: String },
+    /// Succeeds when the session may do Elevated things (lets the UI ask for the
+    /// password before opening a WebSocket, which can't do that itself).
+    Elevate { session: SessionToken },
+    /// Open a shell in a running container. After an `Ok` reply the connection
+    /// switches to raw frames, see [`framing::EXEC_DATA`].
+    ExecAttach {
+        session: SessionToken,
+        id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        engine: String,
+    },
+    /// Pull an image and create + start a container from it.
+    /// On a Podman, the container becomes a systemd service (a Quadlet file).
+    CreateContainer {
+        session: SessionToken,
+        spec: NewContainer,
+        #[serde(default)]
+        engine: String,
+    },
+    /// apt state: pending updates, reboot-required, recent activity.
+    Software { session: SessionToken },
+    /// `apt-get update`, in the background.
+    AptRefresh { session: SessionToken },
+    /// Install pending apt updates (all when `packages` is empty), in the background.
+    AptUpgrade { session: SessionToken, packages: Vec<String> },
+    /// `apt-get autoremove`, in the background.
+    AptAutoremove { session: SessionToken },
+    /// Reboot the server (a few seconds after replying).
+    Reboot { session: SessionToken },
+    /// Local users and groups, with Samba accounts.
+    Users { session: SessionToken },
+    CreateUser { session: SessionToken, user: NewUser },
+    /// Change a user's full name, login shell and supplementary groups (`groups` is the whole new set).
+    UpdateUser { session: SessionToken, name: String, full_name: String, login: bool, groups: Vec<String> },
+    /// Set the login password and/or the Samba password.
+    SetPassword { session: SessionToken, name: String, password: Secret, unix: bool, samba: bool },
+    /// Disable (lock + expire) or re-enable an account, including its Samba account.
+    SetUserEnabled { session: SessionToken, name: String, enabled: bool },
+    DeleteUser { session: SessionToken, name: String, remove_home: bool },
+    /// Add a Samba account (needs `password`) or remove it.
+    SetSambaUser { session: SessionToken, name: String, enabled: bool, password: Option<Secret> },
+    CreateGroup { session: SessionToken, name: String },
+    DeleteGroup { session: SessionToken, name: String },
+    /// Replace a group's member list.
+    SetGroupMembers { session: SessionToken, name: String, members: Vec<String> },
+    /// Incus: install state, instances, pools and network choices.
+    Vms { session: SessionToken },
+    /// VM images available online (cloud-init variants), cached.
+    VmImages { session: SessionToken, refresh: bool },
+    /// Install Incus (Zabbly's repository) and/or initialize it, in the background.
+    SetupIncus { session: SessionToken, storage: Option<String> },
+    CreateVm { session: SessionToken, spec: NewVm },
+    VmAction { session: SessionToken, name: String, action: VmAction },
+    DeleteVm { session: SessionToken, name: String },
+    /// Snapshot ops: create (`snapshot` = new name), restore, delete.
+    VmSnapshot { session: SessionToken, name: String, snap_op: VmSnapshotOp, snapshot: String },
+    /// CPU / memory / root disk size / autostart.
+    SetVmLimits { session: SessionToken, name: String, limits: VmLimits },
+    /// Forget a failed "creating" entry.
+    DismissVmCreate { session: SessionToken, name: String },
+    /// Open a shell (incus exec) or the serial console. After `Ok` the connection
+    /// switches to raw frames, like [`Request::ExecAttach`].
+    VmAttach { session: SessionToken, name: String, kind: VmTerm, cols: u16, rows: u16 },
+    /// The Terminal page: the signed-in user's login shell on the host, as if they
+    /// had connected over SSH. After `Ok` the connection switches to raw frames,
+    /// like [`Request::ExecAttach`].
+    HostShell { session: SessionToken, cols: u16, rows: u16 },
+    /// Every process with CPU/memory/I/O rates (sampled against the previous call).
+    Processes { session: SessionToken },
+    /// Command line, open files, sockets and more for one process.
+    /// `with`: the other processes of the same program, whose sockets are listed too.
+    ProcessDetail {
+        session: SessionToken,
+        pid: u32,
+        #[serde(default)]
+        with: Vec<u32>,
+    },
+    /// `started` (from the list) guards against the PID having been reused since.
+    /// With `tree`, every descendant gets the signal too (frozen first, so none
+    /// can respawn or slip away in between).
+    SignalProcess {
+        session: SessionToken,
+        pid: u32,
+        started: u64,
+        signal: ProcSignal,
+        #[serde(default)]
+        tree: bool,
+    },
+    /// Signal everything in one program: the cgroups ([`Proc::unit`]) of its
+    /// service, container, VM, session or user manager. They are frozen
+    /// meanwhile, so nothing respawns or forks away; SIGKILL uses cgroup.kill.
+    SignalUnit { session: SessionToken, units: Vec<String>, signal: ProcSignal },
+    /// Set the nice value (-20 … 19) of every thread of the process.
+    ReniceProcess { session: SessionToken, pid: u32, started: u64, nice: i32 },
+    /// Mounted filesystems, shares and home for the file manager.
+    FsPlaces { session: SessionToken },
+    FsList { session: SessionToken, path: String },
+    /// One item with its total size (folders are walked, for a few seconds at most).
+    FsStat { session: SessionToken, path: String },
+    FsMkdir { session: SessionToken, path: String },
+    FsNewFile { session: SessionToken, path: String },
+    FsRename { session: SessionToken, path: String, name: String },
+    /// Delete for good (there is no trash).
+    FsDelete { session: SessionToken, paths: Vec<String> },
+    FsSetAttrs { session: SessionToken, paths: Vec<String>, owner: Option<String>, group: Option<String>, mode: Option<u32>, recursive: bool },
+    /// Start a background copy or move; answer comes back as `FsJobStarted`.
+    FsTransfer { session: SessionToken, kind: FsOp, sources: Vec<String>, dest: String, skip_identical: bool },
+    FsJobs { session: SessionToken },
+    /// Checks the rights that writing `write` / reading `read` would need (writes to system
+    /// folders and dot-files, and reads of secrets, need a fresh password), so the browser
+    /// can ask for the password before an upload or download starts.
+    FsAccess { session: SessionToken, write: Vec<String>, read: Vec<String>, recursive: bool },
+    FsJobControl { session: SessionToken, id: u64, action: FsJobAction },
+    /// Answer a job's name conflict.
+    FsResolve { session: SessionToken, id: u64, choice: FsChoice, apply_all: bool },
+    /// Size of an unfinished upload of `name` into `dir` (0 if none), to resume it.
+    FsPartial { session: SessionToken, dir: String, name: String },
+    /// Download: after `FsStream` the agent sends raw frames (STREAM_DATA …, then
+    /// STREAM_END, or STREAM_ERROR with a message). Files only.
+    FsRead { session: SessionToken, path: String, offset: u64 },
+    /// Several items (folders included) as one stored zip, streamed like `FsRead`;
+    /// `FsStream.size` is the exact length of the whole zip.
+    FsZip { session: SessionToken, paths: Vec<String> },
+    /// Upload: after `Ok` the web server sends STREAM_DATA frames then STREAM_END;
+    /// the agent answers with `Done` or `Error`. Data lands in `.<name>.smpart`
+    /// first, so a broken upload resumes from `offset`.
+    FsWrite { session: SessionToken, dir: String, name: String, offset: u64, replace: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Response {
+    Ok,
+    Session(SessionInfo),
+    Units { units: Vec<Unit> },
+    Journal { lines: Vec<JournalLine> },
+    Raid { arrays: Vec<MdArray> },
+    Disks { disks: Vec<Disk> },
+    DiskHistory { samples: Vec<SmartSample> },
+    /// Success with a short human-readable note (e.g. "re-added; resyncing changed blocks").
+    Done { message: String },
+    RaidCandidates { candidates: Vec<RaidCandidate> },
+    RaidStability { disks: Vec<DiskStability> },
+    Shares(SharesInfo),
+    ShareBackups { backups: Vec<ConfigBackup> },
+    Dirs { path: String, dirs: Vec<String> },
+    Volumes { volumes: Vec<Volume>, fstab_etag: String },
+    Docker(DockerOverview),
+    Podman(PodmanOverview),
+    ContainerDetail(ContainerDetail),
+    ContainerLogs { lines: Vec<LogLine> },
+    Images { images: Vec<DockerImage> },
+    DockerVolumes { volumes: Vec<DockerVolume> },
+    Software(SoftwareOverview),
+    Users(UsersOverview),
+    Vms(VmOverview),
+    VmImages { images: Vec<VmImage>, error: Option<String> },
+    Processes(ProcOverview),
+    ProcessDetail(ProcDetail),
+    FsPlaces { places: Vec<FsPlace> },
+    FsListing(FsListing),
+    FsInfo(FsInfo),
+    FsJobs { jobs: Vec<FsJob> },
+    FsJobStarted { id: u64 },
+    FsPartial { size: u64 },
+    FsStream { name: String, size: u64, mtime: i64 },
+    Error { code: ErrorCode, message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// Bad credentials or unknown/expired session.
+    Unauthenticated,
+    /// Authenticated, but not in an admin group.
+    Forbidden,
+    /// Destructive action needs a recent password re-confirm.
+    ReauthRequired,
+    /// Request failed validation (bad unit name, unknown device, …).
+    Invalid,
+    /// Too many failed logins.
+    RateLimited,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub token: SessionToken,
+    pub username: String,
+    pub role: Role,
+    /// Seconds remaining in the re-auth ("sudo mode") window; 0 when closed.
+    pub elevated_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Member of `sudo` or `server-manager-admin`.
+    Admin,
+    /// Member of `server-manager-viewer`: read-only dashboard.
+    Viewer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitAction {
+    Start,
+    Stop,
+    Restart,
+    Reload,
+    Enable,
+    Disable,
+    /// Clear the failed state (`systemctl reset-failed <unit>`).
+    ResetFailed,
+}
+
+impl UnitAction {
+    /// Actions that interrupt a running service need a recent re-auth.
+    pub fn is_disruptive(self) -> bool {
+        matches!(self, UnitAction::Stop | UnitAction::Restart | UnitAction::Disable)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Unit {
+    pub name: String,
+    pub description: String,
+    /// loaded / not-found / masked …
+    pub load_state: String,
+    /// active / inactive / failed / activating …
+    pub active_state: String,
+    /// running / exited / dead …
+    pub sub_state: String,
+    /// enabled / disabled / static / masked … (unit file state)
+    pub file_state: Option<String>,
+    /// For failed units: the most telling journal line from the last run.
+    #[serde(default)]
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalLine {
+    /// Unix epoch milliseconds.
+    pub timestamp_ms: u64,
+    pub unit: Option<String>,
+    pub priority: u8,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdArray {
+    /// e.g. "md0"
+    pub name: String,
+    /// raid1, raid5, raid6, raid10 …
+    pub level: String,
+    /// active, inactive, clean, degraded … from sysfs array_state
+    pub state: String,
+    pub size_bytes: u64,
+    pub raid_disks: u32,
+    pub degraded: u32,
+    pub members: Vec<MdMember>,
+    pub sync: Option<MdSync>,
+    /// Sectors found inconsistent by the last check/repair (sysfs mismatch_cnt).
+    #[serde(default)]
+    pub mismatch_cnt: Option<u64>,
+    /// What the array last finished: check / repair / resync / recover (sysfs last_sync_action).
+    #[serde(default)]
+    pub last_sync_action: Option<String>,
+    /// Members are noticeably larger than the space the array uses (after
+    /// replacing every disk with a bigger one): `mdadm --grow --size=max` helps.
+    #[serde(default)]
+    pub can_grow_size: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrowKind {
+    /// Turn spares into active members (raid-devices += spares).
+    AddSpares,
+    /// Use all of each member's space.
+    MaxSize,
+}
+
+/// A block device that holds (or could hold) a filesystem, with its fstab entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Volume {
+    /// Kernel name ("md0", "sdb1"); empty for an fstab entry whose device is missing.
+    pub device: String,
+    /// raid1 / raid5 / part / disk …
+    pub kind: String,
+    pub size_bytes: u64,
+    pub fstype: Option<String>,
+    pub label: Option<String>,
+    pub uuid: Option<String>,
+    pub mountpoint: Option<String>,
+    pub fs_size: Option<u64>,
+    pub fs_used: Option<u64>,
+    pub fstab: Option<FstabEntry>,
+    /// Root, boot, swap …: shown, never changed here.
+    pub system: bool,
+    /// The filesystem is smaller than its device (e.g. after growing the array).
+    pub can_expand: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FstabEntry {
+    pub spec: String,
+    pub mountpoint: String,
+    pub fstype: String,
+    pub options: String,
+}
+
+/// Scrub control for an array (`/sys/block/mdX/md/sync_action`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaidAction {
+    /// Read every stripe and count inconsistencies; changes nothing.
+    Check,
+    /// Like check, but rewrites inconsistent parity/mirrors.
+    Repair,
+    /// Stop a running check or repair.
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberOp {
+    /// Mark an active member faulty (`mdadm --fail`).
+    Fail,
+    /// Take a faulty or spare member out of the array (`mdadm --remove`).
+    Remove,
+    /// Put a former member back (`--re-add`, falling back to `--add`).
+    ReAdd,
+    /// Add a new device: rebuilds a degraded array, else becomes a spare.
+    Add,
+    /// Copy a member onto a new device while it stays in the array (`--replace`).
+    Replace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RaidCandidate {
+    /// Device that would join the array, e.g. "sdf1" or "sdf".
+    pub device: String,
+    /// Its whole disk.
+    pub disk: String,
+    pub size_bytes: u64,
+    pub model: String,
+    pub serial: String,
+    /// Carries this array's superblock (it dropped out or was removed): re-add.
+    pub former_member: bool,
+    /// Blank disk for an array built on partitions: its partition table is copied
+    /// from this member disk first, and `device` is the partition that results.
+    pub partition_from: Option<String>,
+    pub health: Option<Health>,
+    /// Why it can't be used; None when it can.
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskStability {
+    pub disk: String,
+    pub model: String,
+    pub arrays: Vec<String>,
+    /// "md: Disk failure on …" in the kernel log (journal retention, up to 90 days).
+    pub md_failures: u32,
+    /// SATA link resets ("ataN: hard resetting link").
+    pub link_resets: u32,
+    pub last_event_ms: Option<u64>,
+    pub crc_errors: Option<u64>,
+    /// enabled / disabled / unsupported / unknown (asleep) / n/a (NVMe, SAS)
+    pub erc: String,
+    /// ERC read limit in deciseconds when enabled.
+    pub erc_read_ds: Option<u32>,
+    /// /sys/block/X/device/timeout
+    pub timeout_s: Option<u32>,
+    pub issues: Vec<Issue>,
+    /// What FixTimeouts would do, when it would help.
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdMember {
+    /// e.g. "sda1"
+    pub device: String,
+    /// Device number within the array (mdstat `[n]`); not the same as its role/slot.
+    pub slot: u32,
+    /// in_sync / faulty / spare / write_mostly …
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdSync {
+    /// resync / recovery / check / repair / reshape
+    pub action: String,
+    pub percent: f32,
+    pub speed_kib_s: Option<u64>,
+    pub finish_minutes: Option<f32>,
+}
+
+// ---------- disks / SMART ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartTestKind {
+    Short,
+    Long,
+    Abort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    Ok,
+    Unknown,
+    Warn,
+    Bad,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Disk {
+    /// Kernel name, e.g. "sda", "nvme0n1".
+    pub name: String,
+    pub model: String,
+    pub serial: String,
+    pub size_bytes: u64,
+    /// sata / sas / nvme / usb / unknown
+    pub transport: String,
+    pub rotational: bool,
+    /// md arrays this disk (or one of its partitions) belongs to.
+    pub arrays: Vec<String>,
+    /// The disk was asleep at the last check, so SMART wasn't read (to avoid spinning it up).
+    pub standby: bool,
+    pub health: Health,
+    /// Human-readable reasons behind `health`, most severe first.
+    pub issues: Vec<Issue>,
+    pub smart: Option<Smart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Issue {
+    pub level: Health,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Smart {
+    /// When this SMART data was read (Unix ms).
+    pub updated_ms: u64,
+    /// Drive's own overall verdict; None if it didn't report one.
+    pub passed: Option<bool>,
+    pub temperature_c: Option<i64>,
+    pub power_on_hours: Option<u64>,
+    pub power_cycles: Option<u64>,
+    // ATA / SCSI counters
+    pub reallocated: Option<u64>,
+    pub pending: Option<u64>,
+    pub offline_uncorrectable: Option<u64>,
+    pub crc_errors: Option<u64>,
+    // NVMe health log
+    pub nvme_percentage_used: Option<u64>,
+    pub nvme_media_errors: Option<u64>,
+    pub nvme_available_spare: Option<u64>,
+    pub nvme_spare_threshold: Option<u64>,
+    pub nvme_critical_warning: Option<u64>,
+    pub nvme_unsafe_shutdowns: Option<u64>,
+    /// Total host writes in bytes (NVMe "Data Units Written").
+    #[serde(default)]
+    pub nvme_data_written: Option<u64>,
+    /// "Percentage used" is far ahead of what was actually written (a firmware
+    /// counter bug), so it isn't treated as wear.
+    #[serde(default)]
+    pub nvme_wear_suspect: bool,
+    /// ATA attribute table (empty for NVMe).
+    pub attributes: Vec<SmartAttribute>,
+    /// A self-test currently running.
+    pub test_running: Option<RunningTest>,
+    /// Most recent self-tests, newest first.
+    pub tests: Vec<SelfTest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmartAttribute {
+    pub id: u32,
+    pub name: String,
+    pub value: u32,
+    pub worst: u32,
+    pub thresh: u32,
+    pub raw: String,
+    /// "now" / "past" if the attribute has crossed its threshold.
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunningTest {
+    pub kind: String,
+    pub remaining_percent: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfTest {
+    pub kind: String,
+    pub status: String,
+    pub passed: bool,
+    pub lifetime_hours: Option<u64>,
+}
+
+/// One point of stored history for trend charts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmartSample {
+    pub t_ms: u64,
+    pub temperature_c: Option<i64>,
+    pub reallocated: Option<u64>,
+    pub pending: Option<u64>,
+    pub offline_uncorrectable: Option<u64>,
+    pub crc_errors: Option<u64>,
+    pub nvme_percentage_used: Option<u64>,
+    pub nvme_media_errors: Option<u64>,
+}
+
+// ---------- shares ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareFile {
+    Samba,
+    Exports,
+    /// /etc/fstab (same safe-edit machinery as the share files).
+    Fstab,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SharesInfo {
+    /// None when /etc/samba/smb.conf doesn't exist (Samba not installed).
+    pub smb: Option<SmbConfig>,
+    /// None when nfs-kernel-server isn't installed.
+    pub nfs: Option<NfsConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmbConfig {
+    pub etag: String,
+    /// smbd.service active.
+    pub running: bool,
+    /// [global] settings, in file order.
+    pub global: Vec<(String, String)>,
+    pub shares: Vec<SmbShare>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmbShare {
+    pub name: String,
+    pub path: String,
+    pub comment: String,
+    pub read_only: bool,
+    pub browseable: bool,
+    pub guest_ok: bool,
+    /// Space/comma separated users and @groups; empty = anyone who can log in.
+    pub valid_users: String,
+    /// Users and @groups that may write even when read only.
+    pub write_list: String,
+    /// Every other parameter, as written.
+    pub extra: Vec<(String, String)>,
+    /// [homes], [printers], [print$]: shown, but edited by hand.
+    #[serde(default)]
+    pub special: bool,
+    #[serde(default)]
+    pub path_info: Option<PathInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NfsConfig {
+    pub etag: String,
+    /// nfs-server.service active.
+    pub running: bool,
+    pub exports: Vec<NfsExport>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NfsExport {
+    pub path: String,
+    pub clients: Vec<NfsClient>,
+    #[serde(default)]
+    pub path_info: Option<PathInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NfsClient {
+    /// Host, network (10.0.0.0/24), wildcard (*.lan) or @netgroup; "*" for everyone.
+    pub host: String,
+    /// Comma-separated options, e.g. "rw,sync,no_subtree_check".
+    pub options: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathInfo {
+    pub exists: bool,
+    pub owner: String,
+    pub group: String,
+    /// Permission bits, e.g. 0o2775.
+    pub mode: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigBackup {
+    pub id: String,
+    pub time_ms: u64,
+    pub size: u64,
+    /// What changed, e.g. "Edited share media".
+    pub note: String,
+}
+
+// ---------------- Docker ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerOp {
+    Start,
+    Stop,
+    Restart,
+    /// Remove the container (stopped first); its anonymous volumes stay.
+    Remove,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerOverview {
+    /// None when Docker isn't installed or not running.
+    pub engine: Option<DockerEngine>,
+    pub error: Option<String>,
+    /// The docker binaries are present (it may still be stopped).
+    pub installed: bool,
+    /// Progress of an install started from the UI.
+    pub install: Option<InstallStatus>,
+    pub containers: Vec<Container>,
+    pub watchtower: Option<Watchtower>,
+    /// Host bridge interface → Docker network name ("docker0" → "bridge", "br-5b80e3867bb0" → "immich_default").
+    #[serde(default)]
+    pub bridges: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PodmanOverview {
+    /// The podman binary is present.
+    pub installed: bool,
+    pub engines: Vec<PodmanEngine>,
+}
+
+/// One Podman: the system one (as root) or a user's rootless one.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PodmanEngine {
+    /// "podman" or "podman:<user>"; passed back as `engine` in container requests.
+    pub id: String,
+    /// The account it runs as (None for the system one).
+    pub user: Option<String>,
+    pub overview: DockerOverview,
+    /// podman-auto-update.timer is enabled (None: unknown).
+    #[serde(default)]
+    pub auto_update_timer: Option<bool>,
+    /// A user's services start at boot without a login (systemd "linger").
+    #[serde(default)]
+    pub linger: bool,
+    /// Lowest port a rootless container may publish.
+    #[serde(default)]
+    pub low_port: u16,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerEngine {
+    pub version: String,
+    pub api_version: String,
+    pub storage_driver: String,
+    pub root_dir: String,
+    pub images: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    /// The image as configured ("lscr.io/linuxserver/plex:latest").
+    pub image: String,
+    pub image_id: String,
+    /// running / exited / restarting / paused / created / dead
+    pub state: String,
+    /// Docker's human status ("Up 3 days (healthy)").
+    pub status: String,
+    pub health: Option<String>,
+    pub created: i64,
+    pub ports: Vec<PortMap>,
+    pub restart: String,
+    pub networks: Vec<String>,
+    pub cpu_pct: Option<f64>,
+    pub mem_bytes: Option<u64>,
+    /// A newer image for the same tag is already pulled: recreate to use it.
+    pub update_ready: bool,
+    /// Pinned by digest: never updated.
+    pub pinned: bool,
+    /// Watchtower: Some(true) watched, Some(false) excluded, None if no Watchtower.
+    pub auto_update: Option<bool>,
+    pub is_watchtower: bool,
+    pub compose_project: Option<String>,
+    /// Host-side veth interfaces of a running bridged container.
+    #[serde(default)]
+    pub veths: Vec<String>,
+    /// Podman: the systemd service that runs it (a Quadlet), if any.
+    #[serde(default)]
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct PortMap {
+    pub ip: String,
+    pub host: u16,
+    pub container: u16,
+    pub proto: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContainerDetail {
+    pub container: Container,
+    pub cmd: Vec<String>,
+    pub entrypoint: Vec<String>,
+    pub env: Vec<String>,
+    pub mounts: Vec<ContainerMount>,
+    pub labels: Vec<(String, String)>,
+    pub ips: Vec<(String, String)>,
+    pub started_at: String,
+    pub restart_count: u32,
+    /// Equivalent `docker run` command (for copy / documentation).
+    pub run_command: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ContainerMount {
+    /// bind / volume / tmpfs
+    pub kind: String,
+    pub source: String,
+    pub destination: String,
+    pub rw: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LogLine {
+    pub ts: String,
+    pub err: bool,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerImage {
+    pub id: String,
+    pub tags: Vec<String>,
+    pub size: u64,
+    pub created: i64,
+    pub used_by: Vec<String>,
+    pub dangling: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerVolume {
+    pub name: String,
+    pub driver: String,
+    pub mountpoint: String,
+    pub size: Option<u64>,
+    pub used_by: Vec<String>,
+    pub created: String,
+    /// Unnamed (64-hex) volume created from an image's VOLUME.
+    pub anonymous: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Watchtower {
+    pub container: String,
+    pub running: bool,
+    pub image: String,
+    pub settings: WatchtowerSettings,
+    /// Only these containers are watched (names given as arguments); empty = all.
+    pub only: Vec<String>,
+    pub notifications: bool,
+    pub runs: Vec<WatchtowerRun>,
+    pub updates: Vec<WatchtowerUpdate>,
+    /// A "Run now" is in progress.
+    pub run_now_active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WatchtowerSettings {
+    /// 6-field cron ("0 0 4 * * *"); None = interval.
+    pub schedule: Option<String>,
+    pub interval_secs: u64,
+    pub cleanup: bool,
+    pub monitor_only: bool,
+    pub label_enable: bool,
+    pub include_stopped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchtowerRun {
+    pub time: String,
+    pub scanned: u32,
+    pub updated: u32,
+    pub failed: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchtowerUpdate {
+    pub time: String,
+    pub container: String,
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstallStatus {
+    pub running: bool,
+    pub ok: Option<bool>,
+    /// Last lines of output.
+    pub log: Vec<String>,
+}
+
+// ---------------- Software (apt) ----------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SoftwareOverview {
+    /// PRETTY_NAME from /etc/os-release.
+    pub os: String,
+    pub kernel: String,
+    pub apt: AptStatus,
+    /// Set when a package asked for a reboot (/var/run/reboot-required).
+    pub reboot: Option<RebootRequired>,
+    /// The current or last background job (refresh, upgrade, autoremove).
+    pub job: Option<SoftwareJob>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AptStatus {
+    /// Unix seconds of the last successful package list refresh.
+    pub last_refresh: Option<i64>,
+    pub upgrades: Vec<AptUpgrade>,
+    /// Packages `apt-get autoremove` would remove.
+    pub autoremove: Vec<String>,
+    pub unattended: UnattendedUpgrades,
+    /// Recent runs from /var/log/apt/history.log, newest first.
+    pub history: Vec<AptHistory>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AptUpgrade {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    /// Suites it comes from, e.g. "noble-security".
+    pub origin: String,
+    pub security: bool,
+    /// Held with `apt-mark hold`: never upgraded from here.
+    pub held: bool,
+    /// Kept back (needs new or removed packages) or deferred by Ubuntu's phased rollout:
+    /// "Install all" skips it; selecting it installs it anyway.
+    pub deferred: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UnattendedUpgrades {
+    pub installed: bool,
+    /// APT::Periodic::Unattended-Upgrade is on.
+    pub enabled: bool,
+    /// Unix seconds the unattended-upgrades log was last written.
+    pub last_run: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AptHistory {
+    /// As written in the log (local time), e.g. "2026-11-20  06:25:31".
+    pub date: String,
+    /// "apt-get upgrade", "unattended-upgrade", …
+    pub command: String,
+    pub user: Option<String>,
+    pub upgraded: Vec<String>,
+    pub installed: Vec<String>,
+    pub removed: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RebootRequired {
+    /// Packages that asked for it.
+    pub packages: Vec<String>,
+    /// Unix seconds since it's been pending.
+    pub since: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SoftwareJob {
+    pub title: String,
+    pub running: bool,
+    pub ok: Option<bool>,
+    /// Unix seconds.
+    pub started: i64,
+    /// Last lines of output.
+    pub log: Vec<String>,
+}
+
+/// A container to create; lists use `docker run` syntax.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewContainer {
+    pub image: String,
+    pub name: String,
+    /// `[ip:]host:container[/udp]`
+    pub ports: Vec<String>,
+    /// `/host/path:/in/container[:ro]` or `volume-name:/in/container[:ro]`
+    pub volumes: Vec<String>,
+    /// `KEY=value`
+    pub env: Vec<String>,
+    /// no, always, unless-stopped or on-failure.
+    pub restart: String,
+    /// Empty for the default bridge, "host", or a network name.
+    pub network: String,
+    pub hostname: String,
+    pub user: String,
+    /// `key=value`
+    pub labels: Vec<String>,
+    /// `/dev/x[:/dev/y]`
+    pub devices: Vec<String>,
+    pub cap_add: Vec<String>,
+    pub privileged: bool,
+    /// Arguments after the image.
+    pub cmd: Vec<String>,
+    /// Let Watchtower update it (only matters when Watchtower runs).
+    pub auto_update: bool,
+}
+
+// ---------------- Users and groups ----------------
+
+/// A password on the wire: never printed by `Debug`.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<secret>")
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsersOverview {
+    pub users: Vec<UserAccount>,
+    pub groups: Vec<GroupInfo>,
+    /// smbpasswd is installed.
+    pub samba: bool,
+    /// The signed-in user (they can't delete or disable themselves).
+    pub me: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserAccount {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub primary_group: String,
+    pub full_name: String,
+    pub home: String,
+    pub shell: String,
+    /// The shell allows logging in (not nologin/false).
+    pub login: bool,
+    /// Supplementary groups.
+    pub groups: Vec<String>,
+    pub has_password: bool,
+    /// Locked password or expired account.
+    pub disabled: bool,
+    /// None: no Samba account; Some(enabled).
+    pub samba: Option<bool>,
+    /// "admin" / "viewer" / None: access to this web UI.
+    pub sm_role: Option<Role>,
+    /// Below 1000 (or nobody): created by packages.
+    pub system: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub name: String,
+    pub gid: u32,
+    /// Supplementary members (from /etc/group).
+    pub members: Vec<String>,
+    /// Users whose primary group this is.
+    pub primary_of: Vec<String>,
+    pub system: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewUser {
+    pub name: String,
+    pub full_name: String,
+    pub password: Secret,
+    /// Shell login (bash) or file-sharing only (nologin).
+    pub login: bool,
+    pub groups: Vec<String>,
+    /// Also create a Samba account with the same password.
+    pub samba: bool,
+}
+
+// ---------------- VMs (Incus) ----------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmOverview {
+    /// The incus binary exists.
+    pub installed: bool,
+    /// The daemon answered.
+    pub running: bool,
+    /// It has a storage pool (`incus admin init` ran).
+    pub initialized: bool,
+    /// /dev/kvm exists (virtualization enabled in the BIOS).
+    pub kvm: bool,
+    pub version: String,
+    /// The software job when it is about Incus (install / init).
+    pub job: Option<SoftwareJob>,
+    pub instances: Vec<Vm>,
+    pub creating: Vec<VmCreating>,
+    pub pools: Vec<VmPool>,
+    pub networks: Vec<VmNetwork>,
+    /// Docker is installed (its firewall blocks NAT networks unless allowed).
+    pub docker: bool,
+    pub host_cpus: u32,
+    pub host_memory: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Vm {
+    pub name: String,
+    /// Running / Stopped / Frozen / Error…
+    pub status: String,
+    /// "virtual-machine" or "container".
+    pub kind: String,
+    pub description: String,
+    /// "Ubuntu 24.04 (cloud)".
+    pub image: String,
+    pub cpus: String,
+    pub memory: String,
+    /// Root disk size ("20GiB"), empty when unlimited.
+    pub disk: String,
+    pub memory_used: u64,
+    pub disk_used: u64,
+    /// Global addresses inside the VM.
+    pub addresses: Vec<String>,
+    /// "LAN via enp1s0", "bridge br0", "NAT incusbr0".
+    pub network: String,
+    pub autostart: bool,
+    /// The guest agent answers (shell works).
+    pub agent: bool,
+    pub created: String,
+    pub snapshots: Vec<VmSnapshot>,
+    pub pool: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmSnapshot {
+    pub name: String,
+    pub created: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmCreating {
+    pub name: String,
+    pub image: String,
+    /// Download / unpack progress or the current step.
+    pub progress: String,
+    pub error: Option<String>,
+    /// Unix seconds.
+    pub started: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmPool {
+    pub name: String,
+    pub driver: String,
+    pub source: String,
+    pub total: u64,
+    pub used: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmNetwork {
+    /// "macvlan:enp1s0".
+    pub id: String,
+    pub label: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmImage {
+    /// Alias on images.linuxcontainers.org, e.g. "ubuntu/24.04/cloud".
+    pub alias: String,
+    pub os: String,
+    pub release: String,
+    pub description: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewVm {
+    pub name: String,
+    pub image: String,
+    pub cpus: u32,
+    pub memory_gib: u32,
+    pub disk_gib: u32,
+    pub network: String,
+    pub pool: String,
+    /// Login created by cloud-init (sudo, no password prompt for sudo).
+    pub user: String,
+    pub password: Option<Secret>,
+    /// authorized_keys lines.
+    pub ssh_keys: String,
+    pub autostart: bool,
+    pub start: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VmLimits {
+    pub cpus: u32,
+    pub memory_gib: u32,
+    /// Grow only; 0 = leave as is.
+    pub disk_gib: u32,
+    pub autostart: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmAction {
+    Start,
+    Stop,
+    Restart,
+    ForceStop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmSnapshotOp {
+    Create,
+    Restore,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmTerm {
+    Shell,
+    Console,
+}
+
+// ---------------- Processes ----------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcOverview {
+    pub procs: Vec<Proc>,
+    /// Logical CPUs (CPU % is a share of all of them).
+    pub cpus: u32,
+    pub mem_total: u64,
+    pub threads: u32,
+    pub load: [f64; 3],
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Proc {
+    pub pid: u32,
+    pub ppid: u32,
+    pub user: String,
+    /// Short name (comm).
+    pub name: String,
+    /// Full command line; empty for kernel threads.
+    pub cmd: String,
+    /// R running, S sleeping, D disk wait, Z zombie, T stopped, I idle…
+    pub state: String,
+    pub threads: u32,
+    pub nice: i32,
+    /// Share of the whole machine, 0–100.
+    pub cpu: f32,
+    /// Resident memory (counts every shared page in full).
+    pub mem: u64,
+    /// Proportional set size: private pages plus an even share of each shared
+    /// page. Adding these up never counts a shared page twice. 0 = unknown.
+    #[serde(default)]
+    pub pss: u64,
+    pub read_bps: u64,
+    pub write_bps: u64,
+    /// Start time in clock ticks since boot: identifies the process with its PID.
+    pub started: u64,
+    /// Unix seconds.
+    pub start_time: i64,
+    pub kernel: bool,
+    /// What it belongs to: a systemd service, a Docker container, an Incus VM, a login session.
+    pub group: String,
+    /// "service" | "container" | "vm" | "session" | ""
+    pub group_kind: String,
+    /// The cgroup of what it belongs to ("/system.slice/smbd.service", a container's
+    /// scope…): everything in it is one program. Empty when it belongs to nothing.
+    #[serde(default)]
+    pub unit: String,
+    /// What the process is listed under: usually `unit`, but a service account's
+    /// user manager (a rootless Podman stack, say) is listed under the system
+    /// service that started it, so the two are one program.
+    #[serde(default)]
+    pub owner: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcDetail {
+    pub proc: Proc,
+    pub cmdline: Vec<String>,
+    pub exe: String,
+    pub cwd: String,
+    pub cgroup: String,
+    pub virt: u64,
+    pub swap: u64,
+    pub read_total: u64,
+    pub write_total: u64,
+    pub fd_count: u32,
+    /// Open files (not sockets/pipes), at most a few hundred.
+    pub files: Vec<String>,
+    pub sockets: Vec<ProcSocket>,
+    /// Pipes, anonymous inodes and such.
+    pub other_fds: u32,
+    pub children: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ProcSocket {
+    /// tcp / tcp6 / udp / udp6
+    pub proto: String,
+    pub local: String,
+    pub remote: String,
+    /// LISTEN, ESTABLISHED…
+    pub state: String,
+    /// The process that holds it (sockets shared by several show once).
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcSignal {
+    Term,
+    Kill,
+    Hup,
+    Int,
+    Stop,
+    Cont,
+}
+
+// ---------- files ----------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FsEntry {
+    pub name: String,
+    /// "dir", "file", "link" or "other".
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub mode: u32,
+    pub user: String,
+    pub group: String,
+    /// Symlink target, and whether it points at a folder.
+    pub target: String,
+    pub target_dir: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsListing {
+    pub path: String,
+    pub entries: Vec<FsEntry>,
+    /// Entries left out of a huge folder.
+    pub truncated: u32,
+    /// Mount point this folder lives on.
+    pub mount: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsPlace {
+    /// "mount", "share" or "home".
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub detail: String,
+    pub total: u64,
+    pub free: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsInfo {
+    pub path: String,
+    pub entry: FsEntry,
+    pub uid: u32,
+    pub gid: u32,
+    /// Recursive totals for a folder.
+    pub files: u64,
+    pub dirs: u64,
+    pub total: u64,
+    /// The walk ran out of time; totals are a lower bound.
+    pub partial: bool,
+    pub mount: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FsOp {
+    Copy,
+    Move,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FsJobAction {
+    Pause,
+    Resume,
+    Cancel,
+    Dismiss,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FsChoice {
+    KeepBoth,
+    Replace,
+    Skip,
+    Merge,
+    Stop,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsConflict {
+    pub source: String,
+    pub dest: String,
+    pub src_dir: bool,
+    pub src_size: u64,
+    pub src_mtime: i64,
+    pub dst_dir: bool,
+    pub dst_size: u64,
+    pub dst_mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FsJob {
+    pub id: u64,
+    pub op: FsOp,
+    pub sources: Vec<String>,
+    pub dest: String,
+    pub skip_identical: bool,
+    /// "planning", "running", "paused", "conflict", "done", "failed", "stopped" or
+    /// "interrupted" (the agent restarted; resume picks up where it left off).
+    pub state: String,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    pub total_files: u64,
+    pub done_files: u64,
+    pub skipped: u64,
+    /// File being copied right now.
+    pub current: String,
+    /// Destination of the top-level item in progress, with its own byte counts.
+    pub current_top: String,
+    pub top_done: u64,
+    pub top_total: u64,
+    pub errors: Vec<String>,
+    pub conflict: Option<FsConflict>,
+    pub started: i64,
+    pub finished: i64,
+}

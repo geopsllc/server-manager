@@ -1,0 +1,9 @@
+/target
+/dev
+/dist
+.DS_Store
+# Never commit keys or local settings.
+*.pem
+*.key
+.env
+/.claude/settings.local.json

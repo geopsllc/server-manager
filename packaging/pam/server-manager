@@ -1,0 +1,4 @@
+#%PAM-1.0
+# PAM stack used by server-manager-agent to verify logins.
+@include common-auth
+@include common-account

@@ -1,0 +1,47 @@
+[Unit]
+Description=Server Manager web interface
+Documentation=https://github.com/geopsllc/server-manager
+After=network-online.target server-manager-agent.service
+Wants=network-online.target server-manager-agent.service
+
+[Service]
+Type=simple
+User=server-manager
+Group=server-manager
+EnvironmentFile=-/etc/server-manager/web.env
+# systemd reads the certificate and key as root and hands this service a private copy
+# (%d = credentials directory), so the key never needs to be readable by this user.
+# The LoadCredential= lines live in server-manager-web.service.d/tls.conf, written by
+# install.sh with the real paths behind /etc/server-manager/tls/{cert,key}.pem (which may
+# be symlinks to your own files, or the same combined PEM). server-manager-web-tls.path
+# restarts this service when those files change.
+ExecStart=/usr/lib/server-manager/server-manager-web --tls-cert %d/tls-cert --tls-key %d/tls-key
+Restart=on-failure
+RestartSec=2
+
+# The web process is the network-facing one: lock it down hard.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/server-manager
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

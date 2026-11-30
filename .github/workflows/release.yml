@@ -1,0 +1,88 @@
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build Linux x86_64 and
+# aarch64 binaries, with the UI embedded, and publish them as a GitHub release that
+# tools/get.sh installs from.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches Cargo.toml
+        run: |
+          want=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "${GITHUB_REF_NAME#v}" = "$want" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        working-directory: ui
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build binaries
+        run: cargo build --release --locked -p server-manager-agent -p server-manager-web
+
+      - name: Package
+        run: |
+          d=dist/server-manager
+          mkdir -p "$d"
+          cp target/release/server-manager-agent target/release/server-manager-web "$d/"
+          cp -r packaging "$d/"
+          cp LICENSE README.md "$d/"
+          f=server-manager-linux-${{ matrix.arch }}.tar.gz
+          tar -C dist -czf "dist/$f" server-manager
+          (cd dist && sha256sum "$f" > "$f.sha256")
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/server-manager-linux-${{ matrix.arch }}.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch }}
+          path: dist/server-manager-linux-*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

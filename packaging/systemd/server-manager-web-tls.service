@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart Server Manager web after its TLS certificate changed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart server-manager-web.service

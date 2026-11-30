@@ -1,0 +1,24 @@
+[Unit]
+Description=Server Manager privileged agent
+Documentation=https://github.com/geopsllc/server-manager
+After=dbus.service systemd-logind.service
+Wants=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/server-manager/server-manager-agent --web-user server-manager
+Restart=on-failure
+RestartSec=2
+# /run/server-manager/agent.sock; kept across agent restarts so the web side can reconnect.
+RuntimeDirectory=server-manager
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+# /var/lib/server-manager: SMART history (sets $STATE_DIRECTORY).
+StateDirectory=server-manager
+StateDirectoryMode=0700
+# No PrivateTmp or other mount sandboxing: the agent mounts and unmounts filesystems,
+# which must happen in the host's mount namespace, not a private copy of it.
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,696 @@
+export type Role = 'admin' | 'viewer';
+
+export interface Me {
+  username: string;
+  role: Role;
+  elevated_secs: number;
+}
+
+export interface SystemInfo {
+  hostname: string;
+  os: string;
+  kernel: string;
+  arch: string;
+  cpu_model: string;
+  cpu_cores: number;
+  cpu_sockets?: number;
+  memory_total: number;
+  boot_time: number;
+}
+
+export interface NetIf {
+  name: string;
+  rx_bps: number;
+  tx_bps: number;
+  rx_total: number;
+  tx_total: number;
+  rx_errors: number;
+  tx_errors: number;
+  mac: string;
+  addrs: string[];
+  link?: Link | null;
+}
+
+export interface Filesystem {
+  mount: string;
+  device: string;
+  fs: string;
+  total: number;
+  available: number;
+}
+
+export interface Snapshot {
+  t: number;
+  uptime: number;
+  load: [number, number, number];
+  cpu: number;
+  cores: number[];
+  mem_used: number;
+  mem_total: number;
+  swap_used: number;
+  swap_total: number;
+  net: NetIf[];
+  rx_bps: number;
+  tx_bps: number;
+  filesystems: Filesystem[];
+  cpu_temps: CpuTemp[];
+  temps: { label: string; celsius: number }[];
+}
+
+export interface CpuTemp {
+  label: string;
+  package: number | null;
+  core_min: number | null;
+  core_max: number | null;
+  cores: number;
+}
+
+export interface Point {
+  t: number;
+  cpu: number;
+  mem: number;
+  rx: number;
+  tx: number;
+}
+
+export interface Unit {
+  name: string;
+  description: string;
+  load_state: string;
+  active_state: string;
+  sub_state: string;
+  file_state: string | null;
+  failure?: string | null;
+}
+
+export interface JournalLine {
+  timestamp_ms: number;
+  unit: string | null;
+  priority: number;
+  message: string;
+}
+
+export interface MdArray {
+  name: string;
+  level: string;
+  state: string;
+  size_bytes: number;
+  raid_disks: number;
+  degraded: number;
+  members: { device: string; slot: number; state: string }[];
+  sync: { action: string; percent: number; speed_kib_s: number | null; finish_minutes: number | null } | null;
+  /** Sectors that differed in the last check/repair (sysfs mismatch_cnt). */
+  mismatch_cnt?: number | null;
+  last_sync_action?: string | null;
+  /** Members have unused space (after upgrading every disk). */
+  can_grow_size?: boolean;
+}
+
+export type Health = 'ok' | 'unknown' | 'warn' | 'bad';
+
+export interface Smart {
+  updated_ms: number;
+  passed: boolean | null;
+  temperature_c: number | null;
+  power_on_hours: number | null;
+  power_cycles: number | null;
+  reallocated: number | null;
+  pending: number | null;
+  offline_uncorrectable: number | null;
+  crc_errors: number | null;
+  nvme_percentage_used: number | null;
+  nvme_data_written?: number | null;
+  nvme_wear_suspect?: boolean;
+  nvme_media_errors: number | null;
+  nvme_available_spare: number | null;
+  nvme_spare_threshold: number | null;
+  nvme_critical_warning: number | null;
+  nvme_unsafe_shutdowns: number | null;
+  attributes: { id: number; name: string; value: number; worst: number; thresh: number; raw: string; failed: string | null }[];
+  test_running: { kind: string; remaining_percent: number | null } | null;
+  tests: { kind: string; status: string; passed: boolean; lifetime_hours: number | null }[];
+}
+
+export interface Disk {
+  name: string;
+  model: string;
+  serial: string;
+  size_bytes: number;
+  transport: string;
+  rotational: boolean;
+  arrays: string[];
+  standby: boolean;
+  health: Health;
+  issues: { level: Health; text: string }[];
+  smart: Smart | null;
+}
+
+export interface SmartSample {
+  t_ms: number;
+  temperature_c: number | null;
+  reallocated: number | null;
+  pending: number | null;
+  offline_uncorrectable: number | null;
+  crc_errors: number | null;
+  nvme_percentage_used: number | null;
+  nvme_media_errors: number | null;
+}
+
+export interface Link {
+  kind: string;
+  state: string;
+  speed_mbps: number | null;
+  duplex: string | null;
+  media: string | null;
+  driver: string | null;
+}
+
+export type MemberOp = 'fail' | 'remove' | 're-add' | 'add' | 'replace';
+
+export interface RaidCandidate {
+  device: string;
+  disk: string;
+  size_bytes: number;
+  model: string;
+  serial: string;
+  /** Holds this array's superblock: it dropped out or was removed. */
+  former_member: boolean;
+  /** Blank disk: its partition table is copied from this member disk first. */
+  partition_from: string | null;
+  health: Health | null;
+  blocked: string | null;
+}
+
+export interface DiskStability {
+  disk: string;
+  model: string;
+  arrays: string[];
+  md_failures: number;
+  link_resets: number;
+  last_event_ms: number | null;
+  crc_errors: number | null;
+  erc: 'enabled' | 'disabled' | 'unsupported' | 'unknown' | 'n/a';
+  erc_read_ds: number | null;
+  timeout_s: number | null;
+  issues: { level: Health; text: string }[];
+  fix: string | null;
+}
+
+export interface PathInfo {
+  exists: boolean;
+  owner: string;
+  group: string;
+  mode: number;
+}
+
+export interface SmbShare {
+  name: string;
+  path: string;
+  comment: string;
+  read_only: boolean;
+  browseable: boolean;
+  guest_ok: boolean;
+  valid_users: string;
+  write_list: string;
+  extra: [string, string][];
+  special?: boolean;
+  path_info?: PathInfo | null;
+}
+
+export interface NfsClient {
+  host: string;
+  options: string;
+}
+
+export interface NfsExport {
+  path: string;
+  clients: NfsClient[];
+  path_info?: PathInfo | null;
+}
+
+export interface SharesInfo {
+  smb: { etag: string; running: boolean; global: [string, string][]; shares: SmbShare[] } | null;
+  nfs: { etag: string; running: boolean; exports: NfsExport[] } | null;
+}
+
+export interface ConfigBackup {
+  id: string;
+  time_ms: number;
+  size: number;
+  note: string;
+}
+
+export interface FstabEntry {
+  spec: string;
+  mountpoint: string;
+  fstype: string;
+  options: string;
+}
+
+export interface Volume {
+  device: string;
+  kind: string;
+  size_bytes: number;
+  fstype: string | null;
+  label: string | null;
+  uuid: string | null;
+  mountpoint: string | null;
+  fs_size: number | null;
+  fs_used: number | null;
+  fstab: FstabEntry | null;
+  system: boolean;
+  can_expand: boolean;
+}
+
+// ---------------- Docker ----------------
+
+export interface PortMap {
+  ip: string;
+  host: number;
+  container: number;
+  proto: string;
+}
+
+export interface Container {
+  id: string;
+  name: string;
+  image: string;
+  image_id: string;
+  state: string;
+  status: string;
+  health: string | null;
+  created: number;
+  ports: PortMap[];
+  restart: string;
+  networks: string[];
+  cpu_pct: number | null;
+  mem_bytes: number | null;
+  update_ready: boolean;
+  pinned: boolean;
+  auto_update: boolean | null;
+  is_watchtower: boolean;
+  compose_project: string | null;
+  veths?: string[];
+  /** Podman: the systemd service (Quadlet) that runs it. */
+  unit?: string | null;
+}
+
+export interface WatchtowerSettings {
+  schedule: string | null;
+  interval_secs: number;
+  cleanup: boolean;
+  monitor_only: boolean;
+  label_enable: boolean;
+  include_stopped: boolean;
+}
+
+export interface Watchtower {
+  container: string;
+  running: boolean;
+  image: string;
+  settings: WatchtowerSettings;
+  only: string[];
+  notifications: boolean;
+  runs: { time: string; scanned: number; updated: number; failed: number }[];
+  updates: { time: string; container: string; image: string }[];
+  run_now_active: boolean;
+}
+
+/** Every Podman on the server: the system one and each user's rootless one. */
+export interface PodmanOverview {
+  installed: boolean;
+  engines: PodmanEngine[];
+}
+
+export interface PodmanEngine {
+  /** "podman" or "podman:<user>"; sent back as `?engine=`. */
+  id: string;
+  /** The account it runs as; null for the system one. */
+  user: string | null;
+  overview: DockerOverview;
+  /** podman-auto-update.timer enabled (null: unknown). */
+  auto_update_timer: boolean | null;
+  /** The user's services start at boot without a login. */
+  linger: boolean;
+  /** Lowest port a rootless container may publish (0 for the system one). */
+  low_port: number;
+}
+
+export interface DockerOverview {
+  engine: { version: string; api_version: string; storage_driver: string; root_dir: string; images: number } | null;
+  error: string | null;
+  installed: boolean;
+  install: { running: boolean; ok: boolean | null; log: string[] } | null;
+  containers: Container[];
+  watchtower: Watchtower | null;
+  bridges?: Record<string, string>;
+}
+
+export interface ContainerDetail {
+  container: Container;
+  cmd: string[];
+  entrypoint: string[];
+  env: string[];
+  mounts: { kind: string; source: string; destination: string; rw: boolean }[];
+  labels: [string, string][];
+  ips: [string, string][];
+  started_at: string;
+  restart_count: number;
+  run_command: string;
+}
+
+export interface LogLine {
+  ts: string;
+  err: boolean;
+  text: string;
+}
+
+export interface DockerImage {
+  id: string;
+  tags: string[];
+  size: number;
+  created: number;
+  used_by: string[];
+  dangling: boolean;
+}
+
+export interface DockerVolume {
+  name: string;
+  driver: string;
+  mountpoint: string;
+  size: number | null;
+  used_by: string[];
+  created: string;
+  anonymous: boolean;
+}
+
+// ---------------- Software (apt) ----------------
+
+export interface AptUpgrade {
+  name: string;
+  from: string;
+  to: string;
+  origin: string;
+  security: boolean;
+  held: boolean;
+  deferred: string | null;
+}
+
+export interface AptHistory {
+  date: string;
+  command: string;
+  user: string | null;
+  upgraded: string[];
+  installed: string[];
+  removed: string[];
+  error: string | null;
+}
+
+export interface AptStatus {
+  last_refresh: number | null;
+  upgrades: AptUpgrade[];
+  autoremove: string[];
+  unattended: { installed: boolean; enabled: boolean; last_run: number | null };
+  history: AptHistory[];
+  error: string | null;
+}
+
+export interface SoftwareJob {
+  title: string;
+  running: boolean;
+  ok: boolean | null;
+  started: number;
+  log: string[];
+}
+
+export interface SoftwareOverview {
+  os: string;
+  kernel: string;
+  apt: AptStatus;
+  reboot: { packages: string[]; since: number | null } | null;
+  job: SoftwareJob | null;
+}
+
+export interface UserAccount {
+  name: string;
+  uid: number;
+  gid: number;
+  primary_group: string;
+  full_name: string;
+  home: string;
+  shell: string;
+  login: boolean;
+  groups: string[];
+  has_password: boolean;
+  disabled: boolean;
+  samba: boolean | null;
+  sm_role: 'admin' | 'viewer' | null;
+  system: boolean;
+}
+
+export interface GroupInfo {
+  name: string;
+  gid: number;
+  members: string[];
+  primary_of: string[];
+  system: boolean;
+}
+
+export interface UsersOverview {
+  users: UserAccount[];
+  groups: GroupInfo[];
+  samba: boolean;
+  me: string;
+}
+
+// ---------------- VMs (Incus) ----------------
+
+export interface VmSnapshot {
+  name: string;
+  created: string;
+}
+
+export interface Vm {
+  name: string;
+  status: string;
+  kind: string;
+  description: string;
+  image: string;
+  cpus: string;
+  memory: string;
+  disk: string;
+  memory_used: number;
+  disk_used: number;
+  addresses: string[];
+  network: string;
+  autostart: boolean;
+  agent: boolean;
+  created: string;
+  snapshots: VmSnapshot[];
+  pool: string;
+}
+
+export interface VmCreating {
+  name: string;
+  image: string;
+  progress: string;
+  error: string | null;
+  started: number;
+}
+
+export interface VmPool {
+  name: string;
+  driver: string;
+  source: string;
+  total: number;
+  used: number;
+}
+
+export interface VmNetwork {
+  id: string;
+  label: string;
+  note: string;
+}
+
+export interface VmImage {
+  alias: string;
+  os: string;
+  release: string;
+  description: string;
+  size: number;
+}
+
+export interface VmOverview {
+  installed: boolean;
+  running: boolean;
+  initialized: boolean;
+  kvm: boolean;
+  version: string;
+  job: SoftwareJob | null;
+  instances: Vm[];
+  creating: VmCreating[];
+  pools: VmPool[];
+  networks: VmNetwork[];
+  docker: boolean;
+  host_cpus: number;
+  host_memory: number;
+  error: string | null;
+}
+
+export interface Proc {
+  pid: number;
+  ppid: number;
+  user: string;
+  name: string;
+  cmd: string;
+  state: string;
+  threads: number;
+  nice: number;
+  /** Share of the whole machine, 0–100. */
+  cpu: number;
+  /** Resident memory: every shared page counted in full. */
+  mem: number;
+  /** Real usage: shared pages split between the processes using them (0 = unknown). */
+  pss: number;
+  read_bps: number;
+  write_bps: number;
+  started: number;
+  start_time: number;
+  kernel: boolean;
+  group: string;
+  group_kind: '' | 'service' | 'container' | 'vm' | 'session' | 'user';
+  /** The cgroup of what it belongs to; empty when it belongs to nothing. */
+  unit: string;
+  /** What it is listed under (usually `unit`; a user manager can be listed under the service that started it). */
+  owner: string;
+}
+
+export interface ProcOverview {
+  procs: Proc[];
+  cpus: number;
+  mem_total: number;
+  threads: number;
+  load: [number, number, number];
+}
+
+export interface ProcSocket {
+  proto: string;
+  local: string;
+  remote: string;
+  state: string;
+  /** The process holding it. */
+  pid: number;
+  name: string;
+}
+
+export interface ProcDetail {
+  proc: Proc;
+  cmdline: string[];
+  exe: string;
+  cwd: string;
+  cgroup: string;
+  virt: number;
+  swap: number;
+  read_total: number;
+  write_total: number;
+  fd_count: number;
+  files: string[];
+  sockets: ProcSocket[];
+  other_fds: number;
+  children: number;
+}
+
+export interface FsEntry {
+  name: string;
+  type: 'dir' | 'file' | 'link' | 'other';
+  size: number;
+  mtime: number;
+  mode: number;
+  user: string;
+  group: string;
+  target: string;
+  target_dir: boolean;
+}
+
+export interface FsListing {
+  path: string;
+  entries: FsEntry[];
+  truncated: number;
+  mount: string;
+}
+
+export interface FsPlace {
+  type: 'mount' | 'share' | 'home';
+  name: string;
+  path: string;
+  detail: string;
+  total: number;
+  free: number;
+}
+
+export interface FsInfo {
+  path: string;
+  entry: FsEntry;
+  uid: number;
+  gid: number;
+  files: number;
+  dirs: number;
+  total: number;
+  partial: boolean;
+  mount: string;
+}
+
+export interface FsConflict {
+  source: string;
+  dest: string;
+  src_dir: boolean;
+  src_size: number;
+  src_mtime: number;
+  dst_dir: boolean;
+  dst_size: number;
+  dst_mtime: number;
+}
+
+export interface FsJob {
+  id: number;
+  op: 'copy' | 'move';
+  sources: string[];
+  dest: string;
+  skip_identical: boolean;
+  state: 'planning' | 'running' | 'paused' | 'conflict' | 'done' | 'failed' | 'stopped' | 'interrupted';
+  total_bytes: number;
+  done_bytes: number;
+  total_files: number;
+  done_files: number;
+  skipped: number;
+  current: string;
+  current_top: string;
+  top_done: number;
+  top_total: number;
+  errors: string[];
+  conflict: FsConflict | null;
+  started: number;
+  finished: number;
+}
+
+/** A master process and everything it started, shown as one line (built in the UI). */
+export interface ProcGroup {
+  /** "u:<cgroup>", "t:<pid of the tree's root>" or "kernel". */
+  key: string;
+  /** The main process. */
+  p: Proc;
+  /** The cgroups the group's actions apply to (none: act on the process tree). */
+  units: string[];
+  title: string;
+  /** Everything under the master, busiest first. `mem` is the real combined usage. */
+  members: Proc[];
+  count: number;
+  cpu: number;
+  mem: number;
+  io: number;
+  read_bps: number;
+  write_bps: number;
+  group: string;
+  group_kind: string;
+  kernel: boolean;
+}
