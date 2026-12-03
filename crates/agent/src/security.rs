@@ -605,8 +605,8 @@ async fn checks(ov: &SecurityOverview, f: &Fail2ban, mock: bool) -> Vec<SecCheck
         }
     }
 
-    let listen = if mock { "0.0.0.0:9443".to_string() } else { std::fs::read_to_string("/etc/server-manager/web.env").ok().and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("SM_LISTEN=").map(str::to_string))).unwrap_or_else(|| "0.0.0.0:9443".into()) };
-    if listen.starts_with("0.0.0.0") || listen.starts_with("[::]") {
+    let listen = if mock { "[::]:9443".to_string() } else { std::fs::read_to_string("/etc/server-manager/web.env").ok().and_then(|s| s.lines().find_map(|l| l.trim().strip_prefix("SM_LISTEN=").map(str::to_string))).unwrap_or_else(|| "[::]:9443".into()) };
+    if listen.split([',', ' ']).map(str::trim).any(|a| a.starts_with("0.0.0.0") || a.starts_with("[::]")) {
         add("sm-listen", "warn", format!("Server Manager listens on every network ({listen})"), "If this server has a public address, set SM_LISTEN in /etc/server-manager/web.env to its LAN or VPN address.".into());
     }
 

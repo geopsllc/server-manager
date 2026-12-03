@@ -53,6 +53,12 @@ for unit in server-manager-agent.service server-manager-web.service server-manag
 done
 install -m 0644 "$PKG/pam/server-manager" /etc/pam.d/server-manager
 [ -f "$ETC/web.env" ] || install -m 0644 "$PKG/web.env" "$ETC/web.env"
+# The old default listened on IPv4 only; an untouched one becomes the dual-stack default.
+if grep -qx 'SM_LISTEN=0.0.0.0:9443' "$ETC/web.env"; then
+  sed -i 's/^SM_LISTEN=0\.0\.0\.0:9443$/SM_LISTEN=[::]:9443/' "$ETC/web.env"
+  changed+=("server-manager-web")
+  echo "web.env: now listening on IPv6 too (SM_LISTEN=[::]:9443)"
+fi
 
 # ---- TLS ----
 # cert.pem / key.pem are either the generated self-signed pair or symlinks to your own

@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-agent"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-proto"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-web"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1407,6 +1407,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server-manager-proto",
+ "socket2",
  "sysinfo",
  "tokio",
  "tracing",

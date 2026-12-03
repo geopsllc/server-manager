@@ -22,7 +22,7 @@ Then open `https://<server-ip>:9443` and sign in with a sudoer account. Run the 
 
 The script downloads the release for your CPU from GitHub, checks its SHA-256, and installs it the same way a source build does (below). Release archives also carry a build provenance attestation: `gh attestation verify server-manager-linux-x86_64.tar.gz --repo geopsllc/server-manager`.
 
-Set the listen address in `/etc/server-manager/web.env` (`SM_LISTEN=192.168.1.10:9443`) to keep it off other interfaces, then `sudo systemctl restart server-manager-web`.
+By default it listens on port 9443 on every address, IPv4 and IPv6 (`SM_LISTEN=[::]:9443`). To keep it off other interfaces, list your LAN or VPN addresses in `/etc/server-manager/web.env`, comma separated (`SM_LISTEN=192.168.1.10:9443,[2001:db8::10]:9443`), then `sudo systemctl restart server-manager-web`.
 
 ## How it's built
 
@@ -106,7 +106,7 @@ tools/deploy.sh nas --deps
 - the `server-manager-agent` and `server-manager-web` systemd units, enabled and started
 - the `server-manager` system user, plus the `server-manager-admin` and `server-manager-viewer` groups
 - a self-signed certificate in `/etc/server-manager/tls/`, unless you pass your own (below)
-- `/etc/server-manager/web.env` for the listen address; default `0.0.0.0:9443`, set it to your LAN or VPN IP
+- `/etc/server-manager/web.env` for the listen addresses; default `[::]:9443` (IPv4 and IPv6), set it to your LAN or VPN addresses. An untouched old default (`0.0.0.0:9443`, IPv4 only) is switched to `[::]:9443` on update
 
 Then open `https://<server-ip>:9443` and sign in with your sudoer account.
 

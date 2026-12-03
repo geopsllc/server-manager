@@ -8,9 +8,9 @@
   import DiskTile from '../lib/DiskTile.svelte';
   import Icon from '../lib/Icon.svelte';
   import { ICON, KIND, kindOf, programs } from '../lib/programs';
-  import { bytes, capacity, duration, heatColor, linkSummary, pct, rate, tempPct } from '../lib/format';
+  import { ago, bytes, capacity, duration, heatColor, linkSummary, pct, rate, tempPct } from '../lib/format';
   import { lastMs, live } from '../lib/live.svelte';
-  import type { Container, Disk, DockerOverview, PodmanOverview, MdArray, SoftwareOverview, ProcOverview, SystemInfo, Unit, VmOverview } from '../lib/types';
+  import type { Container, Disk, DockerOverview, PodmanOverview, MdArray, SoftwareOverview, ProcOverview, SystemInfo, Unit, VmOverview, WgOverview, WgPeer } from '../lib/types';
 
   let { info }: { info: SystemInfo | null } = $props();
 
@@ -22,6 +22,7 @@
   let podman = $state<PodmanOverview | null>(null);
   let vms = $state<VmOverview | null | false>(null);
   let procs = $state<ProcOverview | null | false>(null);
+  let wg = $state<WgOverview | null | false>(null);
 
   onMount(() => {
     const load = () => {
@@ -32,6 +33,7 @@
       api<PodmanOverview>('/podman').then((p) => (podman = p)).catch(() => {});
       api<VmOverview>('/vms').then((v) => (vms = v)).catch(() => (vms = false));
       api<ProcOverview>('/processes').then((p) => (procs = p)).catch(() => (procs = false));
+      api<WgOverview>('/wireguard').then((w) => (wg = w)).catch(() => (wg = false));
     };
     const loadSoftware = () => api<SoftwareOverview>('/software').then((o) => (software = o)).catch(() => {});
     load();
@@ -73,6 +75,17 @@
     ...(podman?.engines ?? []).flatMap((e) => e.overview.containers.map((c) => ({ ...c, via: 'Podman' as const, href: '#/podman', owner: e.user ?? undefined }))),
   ]);
   let anyEngine = $derived(!!docker?.installed || !!podman?.installed);
+
+  // The bottom row shows only what this server has set up (Processes always), the
+  // tiles sharing the row evenly.
+  let showCtrs = $derived(anyEngine);
+  let showVms = $derived(!!vms && vms.initialized);
+  let showWg = $derived(!!wg && wg.installed && wg.tunnels.length > 0);
+  let rowSpan = $derived(12 / (1 + Number(showCtrs) + Number(showVms) + Number(showWg)));
+  const wgOnline = (p: WgPeer) => p.handshake > 0 && Date.now() / 1000 - p.handshake < 180;
+  let wgPeers = $derived(wg ? wg.tunnels.flatMap((t) => t.peers.map((p) => ({ ...p, tunnel: t.name }))) : []);
+  let wgList = $derived([...wgPeers].sort((a, b) => Number(wgOnline(b)) - Number(wgOnline(a)) || b.handshake - a.handshake).slice(0, 6));
+  let wgDown = $derived(wg ? wg.tunnels.filter((t) => !t.up) : []);
   let ctrRunning = $derived(ctrs.filter((c) => c.state === 'running').length);
   let ctrUpdates = $derived(ctrs.filter((c) => c.update_ready).length);
   const ctrProblem = (c: Container) =>
@@ -375,7 +388,8 @@
       {@render diskCard(12)}
     {/if}
 
-    <Card title="Containers" icon="containers" href={docker?.installed || !podman?.installed ? '#/containers' : '#/podman'} span={4}>
+    {#if showCtrs}
+    <Card title="Containers" icon="containers" href={docker?.installed || !podman?.installed ? '#/containers' : '#/podman'} span={rowSpan}>
       {#snippet extra()}
         {#if ctrUpdates}<a class="muted small" href="#/containers">{ctrUpdates} update{ctrUpdates === 1 ? '' : 's'} ready</a>{/if}
       {/snippet}
@@ -419,7 +433,8 @@
         {/if}
       {/if}
     </Card>
-    <Card title="Processes" icon="activity" href="#/processes" span={4}>
+    {/if}
+    <Card title="Processes" icon="activity" href="#/processes" span={rowSpan}>
       {#if procs === null}
         <p class="muted">Loading…</p>
       {:else if procs === false}
@@ -450,14 +465,9 @@
         </div>
       {/if}
     </Card>
-    <Card title="Virtual machines" icon="vm" href="#/vms" span={4}>
-      {#if vms === null}
-        <p class="muted">Loading…</p>
-      {:else if vms === false}
-        <p class="soon">Admins see VMs here.</p>
-      {:else if !vms.initialized}
-        <p class="soon">Incus isn't set up. <a href="#/vms">Set it up</a></p>
-      {:else}
+    {#if showVms && vms}
+    <Card title="Virtual machines" icon="vm" href="#/vms" span={rowSpan}>
+      {#if vms.initialized}
         {@const vmOn = vms.instances.filter((v) => v.status === 'Running')}
         <div class="counts">
           <div class="good"><strong class="num">{vmOn.length}</strong><span>running</span></div>
@@ -486,6 +496,35 @@
         {/if}
       {/if}
     </Card>
+    {/if}
+    {#if showWg && wg}
+      {@const on = wgPeers.filter(wgOnline).length}
+      <Card title="WireGuard" icon="vpn" href="#/wireguard" span={rowSpan}>
+        {#snippet extra()}
+          {#if wgDown.length}<span class="pill bad">{wgDown.map((t) => t.name).join(', ')} down</span>{/if}
+        {/snippet}
+        <div class="counts">
+          <div class:good={on > 0} class:zero={on === 0}><strong class="num">{on}</strong><span>connected</span></div>
+          <div class="info"><strong class="num">{wgPeers.length}</strong><span>clients</span></div>
+          <div class="info"><strong class="num">{wg.tunnels.filter((t) => t.up).length}/{wg.tunnels.length}</strong><span>tunnels up</span></div>
+        </div>
+        {#if wgList.length}
+          <div class="failed">
+            {#each wgList as p (p.tunnel + p.public_key)}
+              <a href="#/wireguard" class="row ctr" title={`${p.allowed_ips.join('\n')}${p.endpoint ? `\nfrom ${p.endpoint}` : ''}`}>
+                <span class="dot" class:off={!wgOnline(p)}></span>
+                <span class="fname"><span class="mono">{p.name ?? 'unnamed'}</span><span class="why">{p.handshake ? ago(p.handshake * 1000) : 'never connected'}{wg.tunnels.length > 1 ? ` · ${p.tunnel}` : ''}</span></span>
+                {#if p.rx || p.tx}
+                  <span class="use"><span class="uv"><span class="num rx-text">↓ {bytes(p.rx)}</span><span class="num tx-text">↑ {bytes(p.tx)}</span></span></span>
+                {/if}
+              </a>
+            {/each}
+          </div>
+        {:else}
+          <p class="ok-note">No clients yet.</p>
+        {/if}
+      </Card>
+    {/if}
   </div>
 </div>
 
@@ -566,6 +605,8 @@
   .dot.bad { background: var(--bad); box-shadow: 0 0 6px color-mix(in srgb, var(--bad) 60%, transparent); }
   .dot.upd { background: var(--accent); box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
   .dot.off { background: var(--faint); box-shadow: none; }
+  .rx-text { color: var(--rx); }
+  .tx-text { color: var(--tx); }
   .use { display: flex; gap: 10px; flex: none; }
   .meter { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; width: 64px; font-size: 12px; white-space: nowrap; }
   .uv { display: flex; gap: 8px; font-size: 12px; white-space: nowrap; }

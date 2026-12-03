@@ -155,6 +155,13 @@
   const v4 = (p: WgPeer) => p.allowed_ips.filter((a) => !a.includes(':'));
   const v6 = (p: WgPeer) => p.allowed_ips.filter((a) => a.includes(':'));
   const host = (a: string) => (a.endsWith('/32') || a.endsWith('/128') ? a.slice(0, a.lastIndexOf('/')) : a);
+  const fresh = (p: WgPeer) => (online(p) ? 'live' : p.handshake && Date.now() / 1000 - p.handshake < 86400 ? 'recent' : p.handshake ? 'stale' : 'never');
+  const initial = (p: WgPeer) => (p.name ?? '?').trim().slice(0, 1).toUpperCase() || '?';
+  /** Busiest client's traffic, for the share bars. */
+  const peak = (t: WgTunnel) => Math.max(1, ...t.peers.map((p) => p.rx + p.tx));
+  let upTunnels = $derived((ov?.tunnels ?? []).filter((t) => t.up).length);
+  let rxAll = $derived((ov?.tunnels ?? []).reduce((n, t) => n + t.peers.reduce((m, p) => m + p.rx, 0), 0));
+  let txAll = $derived((ov?.tunnels ?? []).reduce((n, t) => n + t.peers.reduce((m, p) => m + p.tx, 0), 0));
   let clients = $derived((ov?.tunnels ?? []).reduce((n, t) => n + t.peers.length, 0));
   let connected = $derived((ov?.tunnels ?? []).reduce((n, t) => n + t.peers.filter(online).length, 0));
 </script>
@@ -221,12 +228,38 @@
       <p class="muted empty">No tunnels yet. Create one, or put a config in /etc/wireguard and it shows up here.</p>
     {/if}
 
+    {#if ov.tunnels.length}
+      <section class="tiles">
+        <div class="tile" style:--c="var(--ok)">
+          <span class="lbl">Tunnels up</span>
+          <strong class="num">{upTunnels}<small>/ {ov.tunnels.length}</small></strong>
+          <span class="faint small">{ov.tunnels.filter((t) => t.enabled).length} start at boot</span>
+        </div>
+        <div class="tile" style:--c="var(--accent)">
+          <span class="lbl">Connected</span>
+          <strong class="num">{connected}<small>/ {clients}</small></strong>
+          <span class="faint small">handshake in the last 3 min</span>
+        </div>
+        <div class="tile" style:--c="var(--rx)">
+          <span class="lbl">↓ From clients</span>
+          <strong class="num">{bytes(rxAll)}</strong>
+          <span class="faint small">received since the tunnel started</span>
+        </div>
+        <div class="tile" style:--c="var(--tx)">
+          <span class="lbl">↑ To clients</span>
+          <strong class="num">{bytes(txAll)}</strong>
+          <span class="faint small">sent since the tunnel started</span>
+        </div>
+      </section>
+    {/if}
+
     {#each ov.tunnels as t (t.name)}
       {@const key = 'peers:' + t.name}
       {@const peers = expanded[key] ? t.peers : t.peers.slice(0, FEW)}
-      <section class="block tunnel">
+      <section class="block tunnel" class:down={!t.up}>
         <div class="thead">
           <div class="title">
+            <span class="status" class:up={t.up}></span>
             <h2 class="mono" title={`Public key ${t.public_key}`}>{t.name}</h2>
             <span class="pill {t.up ? 'ok' : 'bad'}">{t.up ? 'up' : 'down'}</span>
             <span class="pill plain" title={t.enabled ? 'wg-quick@' + t.name + ' is enabled' : 'Not started at boot'}>{t.enabled ? 'starts at boot' : 'manual start'}</span>
@@ -247,12 +280,11 @@
         </div>
 
         <div class="facts">
-          <span><span class="faint">Port</span> <span class="mono">{t.listen_port ? `${t.listen_port}/udp` : '—'}</span></span>
-          <span><span class="faint">Clients connect to</span> <span class="mono">{t.settings.endpoint ? `${t.settings.endpoint}${t.listen_port ? ':' + t.listen_port : ''}` : 'not set'}</span></span>
-          {#if t.settings.pool_v4}<span><span class="faint">IPv4</span> <span class="mono">{t.settings.pool_v4}</span> <span class="tag">{t.nat_v4 ? 'NAT' : 'routed'}</span></span>{/if}
-          {#if t.settings.pool_v6}<span><span class="faint">IPv6</span> <span class="mono">{t.settings.pool_v6}</span> <span class="tag">{t.nat_v6 ? 'NAT' : 'routed'}</span></span>{/if}
-          {#if t.settings.dns.length}<span><span class="faint">DNS</span> <span class="mono">{t.settings.dns.join(', ')}</span></span>{/if}
-          {#if t.addresses.length}<span title="The server's own addresses on this tunnel"><span class="faint">Server</span> <span class="mono">{t.addresses.join(', ')}</span></span>{/if}
+          <span class="chip" style:--c="var(--accent)" title="Clients connect to this address and port"><span class="k">Endpoint</span><span class="mono">{t.settings.endpoint ? `${t.settings.endpoint}:${t.listen_port ?? '?'}` : `not set · ${t.listen_port ?? '—'}/udp`}</span></span>
+          {#if t.settings.pool_v4}<span class="chip" style:--c="var(--accent)"><span class="k">IPv4</span><span class="mono">{t.settings.pool_v4}</span><span class="tag">{t.nat_v4 ? 'NAT' : 'routed'}</span></span>{/if}
+          {#if t.settings.pool_v6}<span class="chip" style:--c="var(--accent-2)"><span class="k">IPv6</span><span class="mono">{t.settings.pool_v6}</span><span class="tag">{t.nat_v6 ? 'NAT' : 'routed'}</span></span>{/if}
+          {#if t.settings.dns.length}<span class="chip" style:--c="var(--ok)"><span class="k">DNS</span><span class="mono">{t.settings.dns.join(', ')}</span></span>{/if}
+          {#if t.addresses.length}<span class="chip" style:--c="var(--faint)" title="The server's own addresses on this tunnel"><span class="k">Server</span><span class="mono">{t.addresses.join(', ')}</span></span>{/if}
         </div>
 
         {#each t.warnings as w}<div class="warning small"><span class="pill warn">Warning</span>{w}</div>{/each}
@@ -334,23 +366,28 @@
           <div class="panel scroll">
             <table>
               <colgroup><col class="c-client" /><col /><col /><col /><col /><col /><col class="c-act" /></colgroup>
-              <thead><tr><th>Client</th><th>Addresses</th><th>Last handshake</th><th>From</th><th class="r">Received / sent</th><th>Routes</th><th></th></tr></thead>
+              <thead><tr><th>Client</th><th>Addresses</th><th>Last handshake</th><th>From</th><th class="r" title="Received from the client / sent to it, since the tunnel started">Traffic</th><th>Routes</th><th></th></tr></thead>
               <tbody>
                 {#each peers as p (p.public_key)}
-                  <tr>
-                    <td class="nowrap">
-                      <span class="dot" class:on={online(p)} title={online(p) ? 'Connected' : 'Not connected'}></span>
+                  <tr class:live={online(p)}>
+                    <td class="nowrap who">
+                      <span class="av" class:on={online(p)} title={online(p) ? 'Connected' : 'Not connected'}>{initial(p)}</span>
                       {#if p.name}<strong title={`Public key ${p.public_key}`}>{p.name}</strong>{:else}<span class="muted" title={`Public key ${p.public_key}`}>unnamed</span>{/if}
                       {#if p.config_changed}<span class="pill accent new" title="Its config changed; the device still has the old one">new config</span>{/if}
                     </td>
                     <td class="mono small addrs">
                       {#each v4(p) as a}<div>{host(a)}</div>{/each}
-                      {#each v6(p) as a}<div class="faint">{host(a)}</div>{/each}
+                      {#each v6(p) as a}<div class="v6">{host(a)}</div>{/each}
                     </td>
-                    <td class="small nowrap">{#if p.handshake}<span title={time(p.handshake * 1000)}>{ago(p.handshake * 1000)}</span>{:else}<span class="faint">never</span>{/if}</td>
+                    <td class="small nowrap hs {fresh(p)}">{#if p.handshake}<span title={time(p.handshake * 1000)}>{ago(p.handshake * 1000)}</span>{:else}never{/if}</td>
                     <td class="mono small nowrap">{p.endpoint ?? '—'}</td>
-                    <td class="r small nowrap num">{#if p.rx || p.tx}{bytes(p.rx)} / {bytes(p.tx)}{:else}<span class="faint">—</span>{/if}</td>
-                    <td class="small nowrap">{#if p.full_tunnel === true}everything{:else if p.full_tunnel === false}VPN only{:else}<span class="faint" title="Server Manager doesn't have this client's config">?</span>{/if}</td>
+                    <td class="r small nowrap num xfer">
+                      {#if p.rx || p.tx}
+                        <span class="rx" title="Received from the client">↓ {bytes(p.rx)}</span><span class="tx" title="Sent to the client">↑ {bytes(p.tx)}</span>
+                        <span class="share" title="Share of the busiest client's traffic"><i class="rxb" style:width="{(p.rx / peak(t)) * 100}%"></i><i class="txb" style:width="{(p.tx / peak(t)) * 100}%"></i></span>
+                      {:else}<span class="faint">—</span>{/if}
+                    </td>
+                    <td class="small nowrap">{#if p.full_tunnel === true}<span class="route all">everything</span>{:else if p.full_tunnel === false}<span class="route vpn">VPN only</span>{:else}<span class="faint" title="Server Manager doesn't have this client's config">?</span>{/if}</td>
                     <td class="r nowrap">
                       {#if admin}
                         {#if p.has_config}<button class="sm ghost" class:hot={p.config_changed} disabled={!!busy} onclick={() => showConfig(t, p)}>Config</button>{/if}
@@ -411,6 +448,8 @@
   .scroll th, .scroll td { white-space: nowrap; }
   .c-client { width: 100%; }
   .c-act { width: 1%; }
+  .scroll td:last-child { padding-right: 6px; }
+  .scroll td:last-child button { padding: 3px 7px; }
   .panel td { padding: 7px 10px; font-size: 13px; vertical-align: middle; }
   .panel th { padding-left: 10px; padding-right: 10px; white-space: nowrap; }
 
@@ -424,7 +463,42 @@
   .log .cmd { color: var(--accent); }
 
   .block { margin-bottom: 28px; }
-  .tunnel { padding-bottom: 4px; }
+  .tunnel { padding: 0 16px 14px; border-radius: var(--radius); border: 1px solid var(--border); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--surface)) 0, var(--bg-2) 92px); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 18%, transparent); }
+  .tunnel.down { background: linear-gradient(180deg, color-mix(in srgb, var(--bad) 6%, var(--surface)) 0, var(--bg-2) 92px); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--bad) 18%, transparent); }
+  .tunnel .thead { padding-top: 14px; }
+  .status { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 0 3px var(--bad-dim); }
+  .status.up { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-dim), 0 0 12px color-mix(in srgb, var(--ok) 60%, transparent); }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .tile { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 2px; padding: 12px 14px 12px 16px; border-radius: var(--radius); background: linear-gradient(135deg, color-mix(in srgb, var(--c) 12%, var(--surface)), var(--surface) 70%); border: 1px solid color-mix(in srgb, var(--c) 28%, var(--border)); }
+  .tile::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--c); }
+  .tile .lbl { color: var(--c); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+  .tile strong { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
+  .tile strong small { font-size: 14px; color: var(--faint); font-weight: 500; margin-left: 4px; }
+
+  .chip { display: inline-flex; align-items: center; gap: 7px; padding: 3px 4px 3px 10px; border-radius: 7px; font-size: 12.5px; background: color-mix(in srgb, var(--c) 9%, transparent); border: 1px solid color-mix(in srgb, var(--c) 24%, transparent); }
+  .chip .k { color: var(--c); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+  .chip .mono:last-child { padding-right: 6px; }
+  .chip .tag { background: color-mix(in srgb, var(--c) 22%, transparent); color: var(--c); }
+
+  .who strong { vertical-align: middle; }
+  .av { display: inline-grid; place-items: center; width: 24px; height: 24px; margin-right: 9px; border-radius: 50%; font-size: 11.5px; font-weight: 700; vertical-align: middle; color: var(--faint); background: var(--surface-2); }
+  .av.on { color: #0e1a14; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-dim), 0 0 10px color-mix(in srgb, var(--ok) 45%, transparent); }
+  tr.live td { background: color-mix(in srgb, var(--ok) 3.5%, transparent); }
+  .v6 { color: color-mix(in srgb, var(--accent-2) 80%, var(--muted)); }
+  .hs.live { color: var(--ok); font-weight: 600; }
+  .hs.recent { color: var(--muted); }
+  .hs.stale { color: var(--warn); }
+  .hs.never { color: var(--faint); }
+  .xfer .rx { color: var(--rx); }
+  .xfer .tx { color: var(--tx); margin-left: 10px; }
+  .share { display: flex; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+  .share i { display: block; height: 100%; }
+  .share .rxb { background: var(--rx); }
+  .share .txb { background: var(--tx); }
+  .route { display: inline-block; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; }
+  .route.all { color: var(--accent); background: var(--accent-dim); }
+  .route.vpn { color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 14%, transparent); }
   .thead { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; flex-wrap: wrap; }
   .title { display: flex; align-items: center; gap: 8px; }
   .title .pill + .pill { margin-left: 0; }
@@ -432,8 +506,8 @@
   h3 { margin: 0; font-size: 14px; }
   .btns { display: flex; gap: 4px; flex-wrap: wrap; }
   .btns button.on { background: var(--accent-dim); color: var(--accent); }
-  .facts { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; margin-bottom: 10px; }
-  .facts .tag { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--accent-dim); color: var(--accent); margin-left: 2px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; margin-bottom: 12px; }
+  .facts .tag { font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 5px; }
   .warning { display: flex; align-items: center; gap: 10px; padding: 7px 12px; margin-bottom: 8px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--warn) 7%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent); }
   .warning .pill { flex: none; }
   .warning.info { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -464,8 +538,6 @@
   .seg button + button { border-left: 1px solid var(--border-strong); }
   .seg button.on { background: var(--accent-dim); color: var(--accent); }
 
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); margin-right: 6px; vertical-align: 1px; }
-  .dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-dim); }
   .addrs div { line-height: 1.45; }
 
   .backdrop { position: fixed; inset: 0; background: rgba(8, 9, 11, 0.6); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 40; }
