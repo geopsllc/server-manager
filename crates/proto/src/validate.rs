@@ -198,12 +198,42 @@ pub fn cron6(s: &str) -> bool {
     f.len() == 6 && f.iter().all(|x| x.len() <= 32 && x.chars().all(|c| c.is_ascii_alphanumeric() || "*/,-?".contains(c)))
 }
 
+/// A fail2ban jail name.
+pub fn jail_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+}
+
+/// One IPv4/IPv6 address.
+pub fn ip(s: &str) -> bool {
+    s.len() <= 64 && s.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// An address or network ("192.168.1.0/24", "fd00::/8").
+pub fn ip_or_cidr(s: &str) -> bool {
+    match s.split_once('/') {
+        None => ip(s),
+        Some((a, n)) => match a.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(_)) => n.parse::<u8>().is_ok_and(|n| n <= 32),
+            Ok(std::net::IpAddr::V6(_)) => n.parse::<u8>().is_ok_and(|n| n <= 128),
+            Err(_) => false,
+        },
+    }
+}
+
 pub fn md_name(name: &str) -> bool {
     name.strip_prefix("md").is_some_and(|n| !n.is_empty() && n.len() <= 4 && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn security_inputs() {
+        use super::*;
+        assert!(jail_name("sshd") && jail_name("server-manager") && !jail_name("a b") && !jail_name("-x") && !jail_name(""));
+        assert!(ip("1.2.3.4") && ip("2001:db8::1") && !ip("1.2.3") && !ip("1.2.3.4; rm"));
+        assert!(ip_or_cidr("10.0.0.0/8") && ip_or_cidr("fd00::/8") && ip_or_cidr("::1") && !ip_or_cidr("10.0.0.0/33") && !ip_or_cidr("host.lan"));
+    }
+
     #[test]
     fn md_names() {
         assert!(super::md_name("md0") && super::md_name("md127"));

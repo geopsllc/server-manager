@@ -38,11 +38,14 @@ pub struct App {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
+    // Under systemd the journal adds the time, and colour codes would end up in it.
+    let journal = std::env::var_os("JOURNAL_STREAM").is_some();
+    let log = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
-        .init();
+        .with_ansi(!journal);
+    if journal { log.without_time().init() } else { log.init() }
     let args = Args::parse();
     let tls = args.tls_cert.clone().zip(args.tls_key.clone());
 

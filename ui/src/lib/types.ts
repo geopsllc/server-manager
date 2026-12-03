@@ -694,3 +694,82 @@ export interface ProcGroup {
   group_kind: string;
   kernel: boolean;
 }
+
+// ---------- security ----------
+
+export interface SecSource {
+  id: string;
+  label: string;
+  present: boolean;
+  failures: number;
+  ips: number;
+  note: string | null;
+}
+
+export interface SecEvent {
+  t: number;
+  source: string;
+  kind: 'fail' | 'invalid_user' | 'probe' | 'success' | 'blocked' | 'ban' | 'unban';
+  ip: string | null;
+  user: string | null;
+  detail: string;
+}
+
+export interface Offender {
+  ip: string;
+  failures: number;
+  sources: string[];
+  users: string[];
+  first: number;
+  last: number;
+  succeeded: boolean;
+  local: boolean;
+  banned: string[];
+}
+
+export interface SecCheck {
+  id: string;
+  level: 'ok' | 'warn' | 'bad';
+  title: string;
+  detail: string;
+}
+
+export interface Jail {
+  name: string;
+  description: string;
+  managed: boolean;
+  failed_now: number;
+  failed_total: number;
+  banned_now: number;
+  banned_total: number;
+  banned: string[];
+  maxretry: number;
+  findtime: number;
+  bantime: number;
+}
+
+export interface Fail2ban {
+  installed: boolean;
+  running: boolean;
+  version: string | null;
+  jails: Jail[];
+  available: { name: string; description: string }[];
+  ignore: string[];
+  networks: string[];
+  history: SecEvent[];
+  error: string | null;
+  job: SoftwareJob | null;
+}
+
+export interface SecurityOverview {
+  hours: number;
+  scanned: number;
+  sources: SecSource[];
+  buckets: { t: number; counts: number[] }[];
+  bucket_secs: number;
+  offenders: Offender[];
+  events: SecEvent[];
+  logins: SecEvent[];
+  checks: SecCheck[];
+  fail2ban: Fail2ban;
+}

@@ -10,6 +10,7 @@ mod auth;
 mod disks;
 mod docker;
 mod exports;
+mod fail2ban;
 mod files;
 mod fstab;
 mod incus;
@@ -25,6 +26,7 @@ mod procs;
 mod podman;
 mod pty;
 mod raidops;
+mod security;
 #[cfg(target_os = "linux")]
 mod pam;
 mod sessions;
@@ -85,15 +87,20 @@ pub struct Agent {
     incus: &'static incus::State,
     procs: procs::State,
     files: &'static files::State,
+    security: security::State,
+    fail2ban: &'static fail2ban::State,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
+    // Under systemd the journal adds the time, and colour codes would end up in it.
+    let journal = std::env::var_os("JOURNAL_STREAM").is_some();
+    let log = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
-        .init();
+        .with_ansi(!journal);
+    if journal { log.without_time().init() } else { log.init() }
     let args = Args::parse();
 
     let mut allowed_uids = vec![0];
@@ -149,6 +156,8 @@ async fn main() -> Result<()> {
         incus: Box::leak(Box::new(incus::State::new(args.mock, state_dir))),
         procs: procs::State::new(args.mock),
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
+        security: security::State::new(),
+        fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
     });
     // An update that was running when the agent last stopped keeps going in its own unit.
     if let Some(dir) = state_dir {
@@ -995,6 +1004,37 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             Ok(Response::Docker(
                 docker::overview(agent.docker, agent.docker_state).await,
             ))
+        }
+        Request::Security { session, hours } => {
+            // Admin: it lists user names and where people log in from.
+            require!(agent, &session, Need::Admin);
+            Ok(Response::Security(security::overview(&agent.security, agent.fail2ban, agent.software, hours).await))
+        }
+        Request::Fail2banSetup { session } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, "install/start fail2ban");
+            Ok(done(fail2ban::setup(agent.fail2ban, agent.software).await))
+        }
+        Request::Fail2banBan { session, jail, ip } => {
+            let s = require!(agent, &session, Need::Admin);
+            info!(user = %s.username, %jail, %ip, "fail2ban ban");
+            Ok(done(fail2ban::ban(agent.fail2ban, &jail, &ip).await))
+        }
+        Request::Fail2banUnban { session, jail, ip } => {
+            // Lifting a ban lowers the defenses: fresh password.
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %jail, %ip, "fail2ban unban");
+            Ok(done(fail2ban::unban(agent.fail2ban, &jail, &ip).await))
+        }
+        Request::Fail2banJail { session, jail } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, ?jail, "fail2ban jail settings");
+            Ok(done(fail2ban::configure_jail(agent.fail2ban, &jail).await))
+        }
+        Request::Fail2banIgnore { session, ips } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, ?ips, "fail2ban ignore list");
+            Ok(done(fail2ban::set_ignore(agent.fail2ban, &ips).await))
         }
         Request::Podman { session } => {
             require!(agent, &session, Need::Viewer);

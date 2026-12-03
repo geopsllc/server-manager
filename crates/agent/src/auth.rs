@@ -15,12 +15,17 @@ pub async fn login(agent: &Agent, username: String, password: String, remote: Op
     if let Some(a) = &remote {
         keys.push(format!("a:{a}"));
     }
+    // These lines have a fixed shape: the Security page and fail2ban's server-manager
+    // filter read them ("rhost=" is the browser's address as the web server saw it).
+    let rhost = remote.as_deref().unwrap_or("-");
     if agent.sessions.rate_limited(&keys) {
-        warn!(%username, ?remote, "login rate limited");
+        warn!("login rate limited; rhost={rhost} user={username}");
         return err(ErrorCode::RateLimited, "too many failed attempts, try again in a few minutes");
     }
     if !proto::validate::username(&username) || password.is_empty() {
         agent.sessions.record_failure(&keys);
+        // Never log a name that failed validation: it could forge a second "rhost=".
+        warn!("authentication failure; rhost={rhost} user=(invalid)");
         return err(ErrorCode::Unauthenticated, "invalid username or password");
     }
 
@@ -28,12 +33,12 @@ pub async fn login(agent: &Agent, username: String, password: String, remote: Op
         Ok(role) => role,
         Err(resp) => {
             agent.sessions.record_failure(&keys);
-            warn!(%username, ?remote, "login failed");
+            warn!("authentication failure; rhost={rhost} user={username}");
             return resp;
         }
     };
     agent.sessions.clear_failures(&keys);
-    info!(%username, ?remote, ?role, "login");
+    info!("login accepted; rhost={rhost} user={username} role={role:?}");
     Response::Session(agent.sessions.create(username, role, !agent.mock))
 }
 

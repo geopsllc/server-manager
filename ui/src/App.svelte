@@ -17,6 +17,7 @@
   import Podman from './pages/Podman.svelte';
   import Software from './pages/Software.svelte';
   import Users from './pages/Users.svelte';
+  import Security from './pages/Security.svelte';
   import Vms from './pages/Vms.svelte';
   import Processes from './pages/Processes.svelte';
   import Files from './pages/Files.svelte';
@@ -50,6 +51,7 @@
     { id: 'podman', label: 'Podman', icon: 'containers' },
     { id: 'updates', label: 'Software', icon: 'updates' },
     { id: 'users', label: 'Users', icon: 'users' },
+    { id: 'security', label: 'Security', icon: 'shield' },
     { id: 'network', label: 'Network', icon: 'network' },
     { id: 'vms', label: 'VMs', icon: 'vm' },
   ];
@@ -241,6 +243,8 @@
         <Software {me} />
       {:else if route === 'users'}
         <Users {me} />
+      {:else if route === 'security'}
+        <Security {me} />
       {:else if route === 'vms'}
         <Vms {me} />
       {:else if route === 'processes'}

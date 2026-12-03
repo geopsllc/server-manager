@@ -79,6 +79,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/system/reboot", post(reboot))
         .route("/api/docker", get(docker))
         .route("/api/podman", get(podman))
+        .route("/api/security", get(security))
+        .route("/api/security/fail2ban/setup", post(f2b_setup))
+        .route("/api/security/fail2ban/ban", post(f2b_ban))
+        .route("/api/security/fail2ban/unban", post(f2b_unban))
+        .route("/api/security/fail2ban/jail", post(f2b_jail))
+        .route("/api/security/fail2ban/ignore", post(f2b_ignore))
         .route("/api/podman/auto-update", post(podman_auto_update))
         .route("/api/docker/setup", post(docker_setup))
         .route("/api/docker/create", post(docker_create))
@@ -254,7 +260,7 @@ async fn login(
     let req = Request::Login {
         username: body.username.trim().to_string(),
         password: body.password,
-        remote_addr: Some(addr.ip().to_string()),
+        remote_addr: Some(addr.ip().to_canonical().to_string()),
     };
     match call(&app, req).await? {
         AgentResp::Session(s) => {
@@ -851,6 +857,50 @@ async fn docker(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Jso
         AgentResp::Docker(o) => Ok(Json(json!(o))),
         _ => Err(unexpected()),
     }
+}
+
+#[derive(Deserialize)]
+struct SecurityQuery {
+    hours: Option<u32>,
+}
+
+async fn security(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<SecurityQuery>) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::Security { session: s.token, hours: q.hours.unwrap_or(24) }).await? {
+        AgentResp::Security(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn f2b_setup(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::Fail2banSetup { session: s.token }).await
+}
+
+#[derive(Deserialize)]
+struct BanBody {
+    #[serde(default)]
+    jail: String,
+    ip: String,
+}
+
+async fn f2b_ban(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<BanBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::Fail2banBan { session: s.token, jail: b.jail, ip: b.ip }).await
+}
+
+async fn f2b_unban(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<BanBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::Fail2banUnban { session: s.token, jail: b.jail, ip: b.ip }).await
+}
+
+async fn f2b_jail(State(app): State<Arc<App>>, Authed(s): Authed, Json(jail): Json<proto::JailSettings>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::Fail2banJail { session: s.token, jail }).await
+}
+
+#[derive(Deserialize)]
+struct IgnoreBody {
+    ips: Vec<String>,
+}
+
+async fn f2b_ignore(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IgnoreBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::Fail2banIgnore { session: s.token, ips: b.ips }).await
 }
 
 async fn podman(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

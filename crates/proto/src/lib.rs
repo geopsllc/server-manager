@@ -95,6 +95,19 @@ pub enum Request {
     /// Podman: the system one and every user's rootless one, each through its
     /// Docker-compatible API.
     Podman { session: SessionToken },
+    /// Security: login attacks found in the logs of the last `hours`, exposure checks
+    /// and fail2ban's state.
+    Security { session: SessionToken, hours: u32 },
+    /// Install fail2ban (as a software job) with Server Manager's jails, or start it.
+    Fail2banSetup { session: SessionToken },
+    /// Ban `ip` in `jail` now.
+    Fail2banBan { session: SessionToken, jail: String, ip: String },
+    /// Lift a ban: in `jail`, or in every jail when it's empty.
+    Fail2banUnban { session: SessionToken, jail: String, ip: String },
+    /// Turn a jail on or off and set its limits (written to Server Manager's own jail file).
+    Fail2banJail { session: SessionToken, jail: JailSettings },
+    /// Addresses and networks fail2ban never bans.
+    Fail2banIgnore { session: SessionToken, ips: Vec<String> },
     ContainerDetail {
         session: SessionToken,
         id: String,
@@ -321,6 +334,7 @@ pub enum Response {
     Volumes { volumes: Vec<Volume>, fstab_etag: String },
     Docker(DockerOverview),
     Podman(PodmanOverview),
+    Security(SecurityOverview),
     ContainerDetail(ContainerDetail),
     ContainerLogs { lines: Vec<LogLine> },
     Images { images: Vec<DockerImage> },
@@ -1543,4 +1557,132 @@ pub struct FsJob {
     pub conflict: Option<FsConflict>,
     pub started: i64,
     pub finished: i64,
+}
+
+// ---------- security ----------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecurityOverview {
+    pub hours: u32,
+    /// Unix seconds the scan ran.
+    pub scanned: i64,
+    /// One per log source that was looked at (ssh, sudo, …), in a fixed order.
+    pub sources: Vec<SecSource>,
+    /// Start of each time bucket (Unix seconds) and its failure counts, one per source.
+    pub buckets: Vec<SecBucket>,
+    pub bucket_secs: u32,
+    /// Addresses with the most failed or hostile attempts, worst first.
+    pub offenders: Vec<Offender>,
+    /// Newest first (capped).
+    pub events: Vec<SecEvent>,
+    /// Successful logins (ssh, Server Manager), newest first.
+    pub logins: Vec<SecEvent>,
+    pub checks: Vec<SecCheck>,
+    pub fail2ban: Fail2ban,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecSource {
+    /// "ssh", "server-manager", "sudo", "web", "firewall".
+    pub id: String,
+    pub label: String,
+    /// Whether this server has it (sshd installed, a web server's log present…).
+    pub present: bool,
+    pub failures: u32,
+    pub ips: u32,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecBucket {
+    pub t: i64,
+    pub counts: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Offender {
+    pub ip: String,
+    pub failures: u32,
+    /// Source ids it showed up in.
+    pub sources: Vec<String>,
+    /// User names it tried (most common first, capped).
+    pub users: Vec<String>,
+    pub first: i64,
+    pub last: i64,
+    /// It also logged in successfully in the window.
+    pub succeeded: bool,
+    /// A private or local address (LAN, VPN).
+    pub local: bool,
+    /// Jails that ban it right now.
+    pub banned: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecEvent {
+    pub t: i64,
+    pub source: String,
+    /// "fail", "invalid_user", "probe", "success", "blocked", "ban", "unban".
+    pub kind: String,
+    pub ip: Option<String>,
+    pub user: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecCheck {
+    pub id: String,
+    /// "ok", "warn" or "bad".
+    pub level: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Fail2ban {
+    pub installed: bool,
+    pub running: bool,
+    pub version: Option<String>,
+    pub jails: Vec<Jail>,
+    /// Jails Server Manager knows how to set up here that aren't running.
+    pub available: Vec<JailTemplate>,
+    pub ignore: Vec<String>,
+    /// This server's own networks (loopback, LAN, its IPv6 prefixes) that `ignore` doesn't cover yet.
+    pub networks: Vec<String>,
+    /// Bans and unbans from fail2ban's log, newest first.
+    pub history: Vec<SecEvent>,
+    pub error: Option<String>,
+    pub job: Option<SoftwareJob>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Jail {
+    pub name: String,
+    pub description: String,
+    /// Set from Server Manager's jail file (vs. only the system's own config).
+    pub managed: bool,
+    pub failed_now: u32,
+    pub failed_total: u32,
+    pub banned_now: u32,
+    pub banned_total: u32,
+    pub banned: Vec<String>,
+    pub maxretry: u32,
+    /// Seconds.
+    pub findtime: i64,
+    /// Seconds; negative is forever.
+    pub bantime: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JailTemplate {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct JailSettings {
+    pub name: String,
+    pub enabled: bool,
+    pub maxretry: u32,
+    pub findtime: i64,
+    pub bantime: i64,
 }
