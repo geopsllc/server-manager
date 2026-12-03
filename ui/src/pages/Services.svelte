@@ -143,7 +143,7 @@
                 {#if u.failure}<span class="why" title={u.failure}>{u.failure}</span>{/if}
               </button>
             </td>
-            <td><span class="pill {stateCls(u)}">{u.active_state}</span> <span class="faint sub">{u.sub_state}</span></td>
+            <td class="state"><span class="pill {stateCls(u)}">{u.active_state}</span><span class="faint sub">{u.sub_state}</span></td>
             <td class="muted">{u.file_state ?? '—'}</td>
             {#if admin}
               <td class="actions">
@@ -217,7 +217,8 @@
   .desc { font-size: 12.5px; }
   .why { font-size: 12px; color: var(--bad); font-family: var(--mono); max-width: 640px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .clear { margin-left: auto; }
-  .sub { font-size: 12px; margin-left: 4px; }
+  .state { white-space: nowrap; }
+  .sub { font-size: 12px; margin-left: 8px; }
   .right { text-align: right; }
   .actions { width: 1%; }
   .btns { display: grid; grid-template-columns: 72px 56px 68px; gap: 4px; justify-items: stretch; }
