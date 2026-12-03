@@ -85,6 +85,19 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/security/fail2ban/unban", post(f2b_unban))
         .route("/api/security/fail2ban/jail", post(f2b_jail))
         .route("/api/security/fail2ban/ignore", post(f2b_ignore))
+        .route("/api/ui/layout", get(ui_layout).post(set_ui_layout))
+        .route("/api/wireguard", get(wireguard))
+        .route("/api/wireguard/install", post(wg_install))
+        .route("/api/wireguard/create", post(wg_create))
+        .route("/api/wireguard/settings", post(wg_settings))
+        .route("/api/wireguard/action", post(wg_action))
+        .route("/api/wireguard/peer/add", post(wg_add_peer))
+        .route("/api/wireguard/peer/remove", post(wg_remove_peer))
+        .route("/api/wireguard/peer/config", post(wg_peer_config))
+        .route("/api/wireguard/import", post(wg_import))
+        .route("/api/wireguard/add-v6", post(wg_add_v6))
+        .route("/api/wireguard/peer/rotate", post(wg_rotate_peer))
+        .route("/api/wireguard/rotate", post(wg_rotate_server))
         .route("/api/podman/auto-update", post(podman_auto_update))
         .route("/api/docker/setup", post(docker_setup))
         .route("/api/docker/create", post(docker_create))
@@ -901,6 +914,121 @@ struct IgnoreBody {
 
 async fn f2b_ignore(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IgnoreBody>) -> ApiResult<Json<serde_json::Value>> {
     done(&app, Request::Fail2banIgnore { session: s.token, ips: b.ips }).await
+}
+
+async fn ui_layout(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::UiLayout { session: s.token }).await? {
+        AgentResp::UiLayout(l) => Ok(Json(json!(l))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn set_ui_layout(State(app): State<Arc<App>>, Authed(s): Authed, Json(layout): Json<proto::UiLayout>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::SetUiLayout { session: s.token, layout }).await
+}
+
+async fn wireguard(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::WireGuard { session: s.token }).await? {
+        AgentResp::WireGuard(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn wg_install(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgInstall { session: s.token }).await
+}
+
+async fn wg_create(State(app): State<Arc<App>>, Authed(s): Authed, Json(spec): Json<proto::WgNewTunnel>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgCreate { session: s.token, spec }).await
+}
+
+#[derive(Deserialize)]
+struct WgSettingsBody {
+    iface: String,
+    settings: proto::WgTunnelSettings,
+}
+
+async fn wg_settings(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgSettingsBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgSettings { session: s.token, iface: b.iface, settings: b.settings }).await
+}
+
+#[derive(Deserialize)]
+struct WgActionBody {
+    iface: String,
+    action: String,
+}
+
+async fn wg_action(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgActionBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgAction { session: s.token, iface: b.iface, action: b.action }).await
+}
+
+#[derive(Deserialize)]
+struct WgAddPeerBody {
+    iface: String,
+    name: String,
+    #[serde(default)]
+    full_tunnel: bool,
+}
+
+async fn wg_add_peer(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgAddPeerBody>) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::WgAddPeer { session: s.token, iface: b.iface, name: b.name, full_tunnel: b.full_tunnel }).await? {
+        AgentResp::WgClient(c) => Ok(Json(json!(c))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct WgPeerBody {
+    iface: String,
+    public_key: String,
+}
+
+async fn wg_remove_peer(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgPeerBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgRemovePeer { session: s.token, iface: b.iface, public_key: b.public_key }).await
+}
+
+async fn wg_peer_config(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgPeerBody>) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::WgPeerConfig { session: s.token, iface: b.iface, public_key: b.public_key }).await? {
+        AgentResp::WgClient(c) => Ok(Json(json!(c))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct WgImportBody {
+    iface: String,
+    dir: String,
+}
+
+async fn wg_import(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgImportBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgImport { session: s.token, iface: b.iface, dir: b.dir }).await
+}
+
+#[derive(Deserialize)]
+struct WgIfaceBody {
+    iface: String,
+}
+
+async fn wg_add_v6(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgIfaceBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgAddV6 { session: s.token, iface: b.iface }).await
+}
+
+async fn wg_rotate_peer(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgPeerBody>) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::WgRotatePeer { session: s.token, iface: b.iface, public_key: b.public_key }).await? {
+        AgentResp::WgClient(c) => Ok(Json(json!(c))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct WgRotateBody {
+    iface: String,
+    #[serde(default)]
+    clients: bool,
+}
+
+async fn wg_rotate_server(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<WgRotateBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::WgRotateServer { session: s.token, iface: b.iface, clients: b.clients }).await
 }
 
 async fn podman(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

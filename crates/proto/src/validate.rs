@@ -203,6 +203,30 @@ pub fn jail_name(n: &str) -> bool {
     !n.is_empty() && n.len() <= 64 && !n.starts_with('-') && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
+/// A WireGuard interface name as wg-quick accepts it (also the config file's name).
+pub fn wg_iface(n: &str) -> bool {
+    (1..=15).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_=+.-".contains(c)) && !n.starts_with(['-', '.'])
+}
+
+/// A WireGuard key: 32 bytes in base64 (44 characters ending in '=').
+pub fn wg_key(k: &str) -> bool {
+    k.len() == 44 && k.ends_with('=') && k[..43].chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+}
+
+/// A client's display name: kept on one comment line and in a file name.
+pub fn wg_peer_name(n: &str) -> bool {
+    let n = n.trim();
+    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_alphanumeric() || " _.-'".contains(c)) && !n.starts_with(['.', '-'])
+}
+
+/// A host clients connect to: a DNS name or an IP address (no port).
+pub fn endpoint_host(h: &str) -> bool {
+    if ip(h) {
+        return true;
+    }
+    !h.is_empty() && h.len() <= 253 && h.split('.').all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
 /// One IPv4/IPv6 address.
 pub fn ip(s: &str) -> bool {
     s.len() <= 64 && s.parse::<std::net::IpAddr>().is_ok()
@@ -226,6 +250,14 @@ pub fn md_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wireguard_inputs() {
+        assert!(wg_iface("wg0") && wg_iface("wg-home") && !wg_iface("") && !wg_iface("averyveryverylong0") && !wg_iface("wg0;rm") && !wg_iface("../x"));
+        assert!(wg_key("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=") && !wg_key("short=") && !wg_key("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBm\n="));
+        assert!(wg_peer_name("Georgi's phone") && wg_peer_name("laptop-2") && !wg_peer_name("") && !wg_peer_name("a\nb") && !wg_peer_name("x/y"));
+        assert!(endpoint_host("vpn.example.com") && endpoint_host("203.0.113.5") && endpoint_host("2001:db8::1") && !endpoint_host("a b") && !endpoint_host("x:51820"));
+    }
+
     #[test]
     fn security_inputs() {
         use super::*;

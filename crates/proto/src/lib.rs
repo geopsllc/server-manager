@@ -108,6 +108,37 @@ pub enum Request {
     Fail2banJail { session: SessionToken, jail: JailSettings },
     /// Addresses and networks fail2ban never bans.
     Fail2banIgnore { session: SessionToken, ips: Vec<String> },
+    /// WireGuard: every tunnel in /etc/wireguard with its peers and live state.
+    WireGuard { session: SessionToken },
+    /// Install wireguard-tools (a software job).
+    WgInstall { session: SessionToken },
+    /// Create a new tunnel (server side) and bring it up.
+    WgCreate { session: SessionToken, spec: WgNewTunnel },
+    /// Tunnel settings used for client configs (public endpoint, DNS) and the tunnel's own port.
+    WgSettings { session: SessionToken, iface: String, settings: WgTunnelSettings },
+    /// up, down, restart, enable (start at boot) or disable.
+    WgAction { session: SessionToken, iface: String, action: String },
+    /// Add a client: new keys, next free addresses; returns its config.
+    WgAddPeer { session: SessionToken, iface: String, name: String, full_tunnel: bool },
+    /// Remove a peer by its public key (and its stored client config).
+    WgRemovePeer { session: SessionToken, iface: String, public_key: String },
+    /// A stored client config (has the client's private key).
+    WgPeerConfig { session: SessionToken, iface: String, public_key: String },
+    /// Take client configs (*.conf) for this tunnel's peers from a folder into Server
+    /// Manager's store, matched by key; names come from the file names.
+    WgImport { session: SessionToken, iface: String, dir: String },
+    /// Give stored client configs that lack IPv6 an IPv6 address (the server's for that
+    /// peer, else the pool address with the IPv4 host digits) when the tunnel has IPv6.
+    WgAddV6 { session: SessionToken, iface: String },
+    /// New private and preshared keys for one client; returns its new config.
+    WgRotatePeer { session: SessionToken, iface: String, public_key: String },
+    /// A new server key, updating every stored client config; with `clients`, every client
+    /// gets new keys too.
+    WgRotateServer { session: SessionToken, iface: String, clients: bool },
+    /// The sidebar layout chosen for this server (every user sees it).
+    UiLayout { session: SessionToken },
+    /// Save the sidebar layout (admins).
+    SetUiLayout { session: SessionToken, layout: UiLayout },
     ContainerDetail {
         session: SessionToken,
         id: String,
@@ -335,6 +366,9 @@ pub enum Response {
     Docker(DockerOverview),
     Podman(PodmanOverview),
     Security(SecurityOverview),
+    WireGuard(WgOverview),
+    WgClient(WgClientConfig),
+    UiLayout(UiLayout),
     ContainerDetail(ContainerDetail),
     ContainerLogs { lines: Vec<LogLine> },
     Images { images: Vec<DockerImage> },
@@ -1676,6 +1710,120 @@ pub struct Jail {
 pub struct JailTemplate {
     pub name: String,
     pub description: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgOverview {
+    /// wireguard-tools (`wg`, `wg-quick`) is installed.
+    pub installed: bool,
+    pub tunnels: Vec<WgTunnel>,
+    /// Suggestions for a new tunnel.
+    pub new_tunnel: WgNewTunnel,
+    /// IPv4/IPv6 forwarding as the kernel has it now.
+    pub forward_v4: bool,
+    pub forward_v6: bool,
+    pub job: Option<SoftwareJob>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgTunnel {
+    pub name: String,
+    pub up: bool,
+    /// wg-quick@NAME starts at boot.
+    pub enabled: bool,
+    pub public_key: String,
+    pub listen_port: Option<u16>,
+    /// The tunnel's own addresses ("10.8.0.1/24", "2001:db8:1:2::1/64").
+    pub addresses: Vec<String>,
+    /// PostUp masquerades IPv4 / IPv6 (NAT); without it IPv6 is routed.
+    pub nat_v4: bool,
+    pub nat_v6: bool,
+    pub settings: WgTunnelSettings,
+    pub peers: Vec<WgPeer>,
+    /// Things to fix by hand (a closed ufw port, forwarding off…).
+    pub warnings: Vec<String>,
+    /// Stored client configs without an IPv6 address while the tunnel has IPv6.
+    #[serde(default)]
+    pub v4_only_configs: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgTunnelSettings {
+    /// Host clients connect to (DNS name or address), without the port.
+    pub endpoint: String,
+    pub port: u16,
+    /// DNS servers handed to clients (empty: none).
+    pub dns: Vec<String>,
+    /// Networks split-tunnel clients route through the tunnel besides the tunnel itself.
+    pub lan: Vec<String>,
+    /// Address pools clients get addresses from ("10.10.10.0/24", "2001:db8:10::/64");
+    /// worked out from the tunnel and its peers when not set.
+    pub pool_v4: String,
+    pub pool_v6: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgPeer {
+    pub public_key: String,
+    pub name: Option<String>,
+    pub allowed_ips: Vec<String>,
+    /// Where it last connected from.
+    pub endpoint: Option<String>,
+    /// Unix time of the last handshake, 0 = never.
+    pub handshake: i64,
+    pub rx: u64,
+    pub tx: u64,
+    pub keepalive: Option<u16>,
+    /// Server Manager has this client's config (and private key).
+    pub has_config: bool,
+    /// Routes everything through the tunnel (from the stored config).
+    pub full_tunnel: Option<bool>,
+    /// Its config changed (new keys, IPv6) and hasn't been shown since: the device still
+    /// has the old one.
+    #[serde(default)]
+    pub config_changed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgNewTunnel {
+    pub name: String,
+    pub port: u16,
+    /// Server's tunnel address with prefix, e.g. "10.8.0.1/24".
+    pub address_v4: String,
+    /// Optional, e.g. "2001:db8:1:2::1/64" from a /64 routed to this server.
+    pub address_v6: String,
+    /// Interface towards the internet/LAN (for IPv4 NAT).
+    pub out_iface: String,
+    pub nat_v4: bool,
+    pub endpoint: String,
+    pub dns: Vec<String>,
+}
+
+/// Which pages the sidebar shows on this server, and in what order.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UiLayout {
+    /// Page ids in sidebar order; pages not listed follow in their default order.
+    #[serde(default)]
+    pub order: Vec<String>,
+    /// Page ids left out of the sidebar (still reachable by their address).
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+impl UiLayout {
+    /// Page ids are short lowercase words; at most 64 of each.
+    pub fn valid(&self) -> bool {
+        let ok = |v: &Vec<String>| v.len() <= 64 && v.iter().all(|id| (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+        ok(&self.order) && ok(&self.hidden)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WgClientConfig {
+    pub name: String,
+    pub config: String,
+    /// The config as a QR code (SVG), for the WireGuard phone apps.
+    pub qr_svg: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

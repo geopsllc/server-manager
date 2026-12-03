@@ -27,6 +27,7 @@ mod podman;
 mod pty;
 mod raidops;
 mod security;
+mod wireguard;
 #[cfg(target_os = "linux")]
 mod pam;
 mod sessions;
@@ -43,7 +44,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Parser;
 use proto::framing::{self, Conn};
-use proto::{ErrorCode, MdArray, RaidAction, Request, Response, ShareFile, VmAction, VmSnapshotOp, VmTerm};
+use proto::{ErrorCode, MdArray, RaidAction, Request, Response, ShareFile, UiLayout, VmAction, VmSnapshotOp, VmTerm};
 use tokio::net::{UnixListener, UnixStream};
 use tracing::{info, warn};
 
@@ -89,6 +90,9 @@ pub struct Agent {
     files: &'static files::State,
     security: security::State,
     fail2ban: &'static fail2ban::State,
+    wireguard: &'static wireguard::State,
+    /// Where the sidebar layout for this server is kept.
+    ui_layout: std::path::PathBuf,
 }
 
 #[tokio::main]
@@ -158,6 +162,11 @@ async fn main() -> Result<()> {
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
         security: security::State::new(),
         fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
+        wireguard: Box::leak(Box::new(wireguard::State::new(args.mock))),
+        ui_layout: match state_dir {
+            Some(d) => d.join("ui-layout.json"),
+            None => std::env::temp_dir().join("server-manager-mock-ui-layout.json"),
+        },
     });
     // An update that was running when the agent last stopped keeps going in its own unit.
     if let Some(dir) = state_dir {
@@ -1030,6 +1039,91 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, ?jail, "fail2ban jail settings");
             Ok(done(fail2ban::configure_jail(agent.fail2ban, &jail).await))
+        }
+        Request::WireGuard { session } => {
+            // Admin: client names and where they connect from.
+            require!(agent, &session, Need::Admin);
+            Ok(Response::WireGuard(wireguard::overview(agent.wireguard, agent.software).await))
+        }
+        Request::WgInstall { session } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, "install WireGuard");
+            Ok(done(wireguard::install(agent.wireguard, agent.software).await))
+        }
+        Request::WgCreate { session, spec } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, name = %spec.name, port = spec.port, "create WireGuard tunnel");
+            Ok(done(wireguard::create(agent.wireguard, &spec).await))
+        }
+        Request::WgSettings { session, iface, settings } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, ?settings, "WireGuard settings");
+            Ok(done(wireguard::settings(agent.wireguard, &iface, &settings).await))
+        }
+        Request::WgAction { session, iface, action } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %action, "WireGuard tunnel");
+            Ok(done(wireguard::action(agent.wireguard, &iface, &action).await))
+        }
+        Request::WgAddPeer { session, iface, name, full_tunnel } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %name, full_tunnel, "WireGuard add client");
+            Ok(match wireguard::add_peer(agent.wireguard, &iface, &name, full_tunnel).await {
+                Ok(c) => Response::WgClient(c),
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
+        }
+        Request::WgRemovePeer { session, iface, public_key } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %public_key, "WireGuard remove client");
+            Ok(done(wireguard::remove_peer(agent.wireguard, &iface, &public_key).await))
+        }
+        Request::WgPeerConfig { session, iface, public_key } => {
+            // It holds the client's private key.
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %public_key, "WireGuard show client config");
+            Ok(match wireguard::peer_config(agent.wireguard, &iface, &public_key).await {
+                Ok(c) => Response::WgClient(c),
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
+        }
+        Request::UiLayout { session } => {
+            require!(agent, &session, Need::Viewer);
+            let layout = std::fs::read_to_string(&agent.ui_layout).ok().and_then(|s| serde_json::from_str::<UiLayout>(&s).ok()).filter(UiLayout::valid).unwrap_or_default();
+            Ok(Response::UiLayout(layout))
+        }
+        Request::SetUiLayout { session, layout } => {
+            let s = require!(agent, &session, Need::Admin);
+            if !layout.valid() {
+                return Ok(err(ErrorCode::Invalid, "invalid page list"));
+            }
+            info!(user = %s.username, hidden = ?layout.hidden, "sidebar layout");
+            let tmp = agent.ui_layout.with_extension("tmp");
+            let r = std::fs::write(&tmp, serde_json::to_string_pretty(&layout)?).and_then(|_| std::fs::rename(&tmp, &agent.ui_layout));
+            Ok(done(r.map(|_| "Sidebar saved".to_string()).map_err(anyhow::Error::from)))
+        }
+        Request::WgAddV6 { session, iface } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, "WireGuard add IPv6 to client configs");
+            Ok(done(wireguard::add_v6(agent.wireguard, &iface).await))
+        }
+        Request::WgRotatePeer { session, iface, public_key } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %public_key, "WireGuard new client keys");
+            Ok(match wireguard::rotate_peer(agent.wireguard, &iface, &public_key).await {
+                Ok(c) => Response::WgClient(c),
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
+        }
+        Request::WgRotateServer { session, iface, clients } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, clients, "WireGuard new server key");
+            Ok(done(wireguard::rotate_server(agent.wireguard, &iface, clients).await))
+        }
+        Request::WgImport { session, iface, dir } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %iface, %dir, "WireGuard import client configs");
+            Ok(done(wireguard::import(agent.wireguard, &iface, &dir).await))
         }
         Request::Fail2banIgnore { session, ips } => {
             let s = require!(agent, &session, Need::Elevated);

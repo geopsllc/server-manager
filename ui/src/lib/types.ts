@@ -773,3 +773,67 @@ export interface SecurityOverview {
   checks: SecCheck[];
   fail2ban: Fail2ban;
 }
+
+export interface WgTunnelSettings {
+  endpoint: string;
+  port: number;
+  dns: string[];
+  lan: string[];
+  pool_v4: string;
+  pool_v6: string;
+}
+
+export interface WgPeer {
+  public_key: string;
+  name: string | null;
+  allowed_ips: string[];
+  endpoint: string | null;
+  handshake: number;
+  rx: number;
+  tx: number;
+  keepalive: number | null;
+  has_config: boolean;
+  full_tunnel: boolean | null;
+  config_changed: boolean;
+}
+
+export interface WgTunnel {
+  name: string;
+  up: boolean;
+  enabled: boolean;
+  public_key: string;
+  listen_port: number | null;
+  addresses: string[];
+  nat_v4: boolean;
+  nat_v6: boolean;
+  settings: WgTunnelSettings;
+  peers: WgPeer[];
+  warnings: string[];
+  v4_only_configs: number;
+}
+
+export interface WgNewTunnel {
+  name: string;
+  port: number;
+  address_v4: string;
+  address_v6: string;
+  out_iface: string;
+  nat_v4: boolean;
+  endpoint: string;
+  dns: string[];
+}
+
+export interface WgOverview {
+  installed: boolean;
+  tunnels: WgTunnel[];
+  new_tunnel: WgNewTunnel;
+  forward_v4: boolean;
+  forward_v6: boolean;
+  job: SoftwareJob | null;
+}
+
+export interface WgClientConfig {
+  name: string;
+  config: string;
+  qr_svg: string;
+}
