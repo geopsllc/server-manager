@@ -213,6 +213,51 @@ fn users() -> HashMap<u32, String> {
         .collect()
 }
 
+/// An account name through NSS: covers what /etc/passwd doesn't, such as systemd's
+/// dynamic users (gdm-greeter) and directory accounts.
+#[cfg(unix)]
+fn nss_name(uid: u32) -> Option<String> {
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if rc != 0 || out.is_null() || pw.pw_name.is_null() {
+        return None;
+    }
+    Some(unsafe { std::ffi::CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned())
+}
+
+/// Account names for the uids seen, /etc/passwd first, NSS for the rest.
+fn names_for(mut users: HashMap<u32, String>, uids: impl Iterator<Item = u32>) -> HashMap<u32, String> {
+    for uid in uids {
+        if !users.contains_key(&uid) {
+            #[cfg(unix)]
+            if let Some(n) = nss_name(uid) {
+                users.insert(uid, n);
+            }
+        }
+    }
+    users
+}
+
+/// A login session's name from systemd's record of it (/run/systemd/sessions/N):
+/// "georgi · SSH", "gdm-greeter · desktop", "root · console".
+pub fn session_label(record: &str, fallback_user: &str) -> String {
+    let get = |k: &str| record.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("");
+    let user = if get("USER").is_empty() { fallback_user } else { get("USER") };
+    let how = match (get("SERVICE"), get("TYPE"), get("TTY")) {
+        ("sshd", _, _) => "SSH".to_string(),
+        (_, "x11" | "wayland" | "mir", _) => "desktop".to_string(),
+        (_, _, t) if t.starts_with("tty") => "console".to_string(),
+        ("systemd-user", _, _) => "user manager".to_string(),
+        ("cron" | "crond", _, _) => "cron".to_string(),
+        ("su" | "sudo" | "run0", _, _) => get("SERVICE").to_string(),
+        ("", _, _) => "login".to_string(),
+        (svc, _, _) => svc.to_string(),
+    };
+    format!("{user} · {how}")
+}
+
 #[cfg(target_os = "linux")]
 fn sysconf(name: libc::c_int, fallback: u64) -> u64 {
     let v = unsafe { libc::sysconf(name) };
@@ -294,7 +339,7 @@ async fn sample(st: &State, docker: &crate::docker::Engine) -> ProcOverview {
             Some((r.pid, a.windows(2).find(|w| w[0] == "-c" || w[0] == "--cid")?[1].to_string()))
         })
         .collect();
-    let users = users();
+    let users = names_for(users(), raws.iter().map(|r| r.uid).chain(raws.iter().filter_map(|r| user_manager(&r.cgroup).map(|(u, _)| u))));
     let (tck, page, btime, ncpu) = (clk_tck(), page_size(), boot_time(), cpus());
     let now = Instant::now();
     let mut prev = st.prev.lock().unwrap();
@@ -357,9 +402,40 @@ async fn sample(st: &State, docker: &crate::docker::Engine) -> ProcOverview {
             (p.group, p.group_kind, p.unit) = (owner.0, "container".into(), owner.1);
         }
     }
+    name_sessions(&mut procs, Path::new("/run/systemd/sessions"));
     merge_owners(&mut procs);
     tokio::task::block_in_place(|| add_pss(st, &mut procs));
     ProcOverview { procs, cpus: ncpu, mem_total: mem_total(), threads, load: load() }
+}
+
+/// Login sessions get named after their user and how they logged in; when two end up
+/// with the same name (several SSH logins), each gets its session number too.
+fn name_sessions(procs: &mut [Proc], dir: &Path) {
+    let mut labels: HashMap<String, String> = HashMap::new();
+    for p in procs.iter().filter(|p| p.group_kind == "session") {
+        if labels.contains_key(&p.unit) {
+            continue;
+        }
+        let id = p.unit.rsplit('/').next().and_then(|s| s.strip_prefix("session-")).and_then(|s| s.strip_suffix(".scope")).unwrap_or("");
+        let record = std::fs::read_to_string(dir.join(id)).unwrap_or_default();
+        labels.insert(p.unit.clone(), if record.is_empty() { format!("{} · session {id}", p.user) } else { session_label(&record, &p.user) });
+    }
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for l in labels.values() {
+        *count.entry(l.as_str()).or_default() += 1;
+    }
+    let dup: Vec<String> = count.into_iter().filter(|(_, n)| *n > 1).map(|(l, _)| l.to_string()).collect();
+    for (unit, label) in labels.iter_mut() {
+        if dup.contains(label) {
+            let id = unit.rsplit('/').next().and_then(|s| s.strip_prefix("session-")).and_then(|s| s.strip_suffix(".scope")).unwrap_or("");
+            *label = format!("{label} {id}");
+        }
+    }
+    for p in procs.iter_mut().filter(|p| p.group_kind == "session") {
+        if let Some(l) = labels.get(&p.unit) {
+            p.group = l.clone();
+        }
+    }
 }
 
 /// "Pss: 123 kB" style fields of smaps / smaps_rollup, in bytes.
@@ -950,6 +1026,10 @@ mod tests {
         assert_eq!(g(&format!("/docker/{}", "b".repeat(64))).1, "container");
         assert_eq!(g("/system.slice/smbd.service"), s("smbd", "service", "/system.slice/smbd.service"));
         assert_eq!(g("/user.slice/user-1000.slice/session-4.scope"), s("session 4", "session", "/user.slice/user-1000.slice/session-4.scope"));
+        assert_eq!(session_label("UID=1000\nUSER=alice\nTYPE=tty\nCLASS=user\nSERVICE=sshd\n", "x"), "alice · SSH");
+        assert_eq!(session_label("USER=gdm-greeter\nTYPE=wayland\nSERVICE=gdm-launch-environment\nTTY=tty1\n", "x"), "gdm-greeter · desktop");
+        assert_eq!(session_label("USER=root\nTYPE=tty\nSERVICE=login\nTTY=tty2\n", "x"), "root · console");
+        assert_eq!(session_label("SERVICE=systemd-user\n", "bob"), "bob · user manager");
         assert_eq!(g("/user.slice/user-1000.slice/user@1000.service/app.slice/syncthing.service"), s("syncthing", "service", "/user.slice/user-1000.slice/user@1000.service/app.slice/syncthing.service"));
         assert_eq!(g("/lxc.payload.web/init.scope"), s("web", "vm", "/lxc.payload.web"));
         assert_eq!(g("/init.scope"), s("", "", ""));

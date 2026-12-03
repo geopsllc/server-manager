@@ -227,7 +227,7 @@
       <section class="block tunnel">
         <div class="thead">
           <div class="title">
-            <h2 class="mono">{t.name}</h2>
+            <h2 class="mono" title={`Public key ${t.public_key}`}>{t.name}</h2>
             <span class="pill {t.up ? 'ok' : 'bad'}">{t.up ? 'up' : 'down'}</span>
             <span class="pill plain" title={t.enabled ? 'wg-quick@' + t.name + ' is enabled' : 'Not started at boot'}>{t.enabled ? 'starts at boot' : 'manual start'}</span>
           </div>
@@ -253,7 +253,6 @@
           {#if t.settings.pool_v6}<span><span class="faint">IPv6</span> <span class="mono">{t.settings.pool_v6}</span> <span class="tag">{t.nat_v6 ? 'NAT' : 'routed'}</span></span>{/if}
           {#if t.settings.dns.length}<span><span class="faint">DNS</span> <span class="mono">{t.settings.dns.join(', ')}</span></span>{/if}
           {#if t.addresses.length}<span title="The server's own addresses on this tunnel"><span class="faint">Server</span> <span class="mono">{t.addresses.join(', ')}</span></span>{/if}
-          <span class="key" title={t.public_key}><span class="faint">Key</span> <span class="mono">{t.public_key.slice(0, 10)}…</span></span>
         </div>
 
         {#each t.warnings as w}<div class="warning small"><span class="pill warn">Warning</span>{w}</div>{/each}
@@ -334,15 +333,15 @@
         {#if t.peers.length}
           <div class="panel scroll">
             <table>
+              <colgroup><col class="c-client" /><col /><col /><col /><col /><col /><col class="c-act" /></colgroup>
               <thead><tr><th>Client</th><th>Addresses</th><th>Last handshake</th><th>From</th><th class="r">Received / sent</th><th>Routes</th><th></th></tr></thead>
               <tbody>
                 {#each peers as p (p.public_key)}
                   <tr>
                     <td class="nowrap">
                       <span class="dot" class:on={online(p)} title={online(p) ? 'Connected' : 'Not connected'}></span>
-                      {#if p.name}<strong>{p.name}</strong>{:else}<span class="muted">unnamed</span>{/if}
+                      {#if p.name}<strong title={`Public key ${p.public_key}`}>{p.name}</strong>{:else}<span class="muted" title={`Public key ${p.public_key}`}>unnamed</span>{/if}
                       {#if p.config_changed}<span class="pill accent new" title="Its config changed; the device still has the old one">new config</span>{/if}
-                      <span class="faint mono small" title={p.public_key}>{p.public_key.slice(0, 8)}…</span>
                     </td>
                     <td class="mono small addrs">
                       {#each v4(p) as a}<div>{host(a)}</div>{/each}
@@ -407,7 +406,11 @@
 
   .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .scroll { overflow-x: auto; }
-  .scroll table { min-width: 820px; }
+  .scroll table { width: 100%; }
+  /* Columns size to their content; the client name takes what's left. */
+  .scroll th, .scroll td { white-space: nowrap; }
+  .c-client { width: 100%; }
+  .c-act { width: 1%; }
   .panel td { padding: 7px 10px; font-size: 13px; vertical-align: middle; }
   .panel th { padding-left: 10px; padding-right: 10px; white-space: nowrap; }
 
