@@ -29,6 +29,10 @@ const ZABBLY_KEY: &str = "https://pkgs.zabbly.com/key.asc";
 const ZABBLY_FPR: &str = "4EFC590696CB15B87C73A3AD82CC8797C838DCFD";
 const KEYRING: &str = "/etc/apt/keyrings/zabbly.asc";
 const SOURCES: &str = "/etc/apt/sources.list.d/zabbly-incus-stable.sources";
+const PREFS: &str = "/etc/apt/preferences.d/zabbly-incus";
+/// Above Ubuntu Pro's ESM pin (510), which would otherwise pick Ubuntu's older
+/// incus (and its separate QEMU stack) over Zabbly's.
+const ZABBLY_PIN: &str = "Package: *\nPin: origin pkgs.zabbly.com\nPin-Priority: 600\n";
 const CATALOG_TTL: Duration = Duration::from_secs(6 * 3600);
 
 pub struct State {
@@ -343,6 +347,9 @@ pub async fn setup(st: &'static State, sw: &'static software::State, storage: Op
             &format!("gpg --show-keys --with-colons {KEYRING} | grep -q '^fpr:*{ZABBLY_FPR}:' || {{ echo 'The Zabbly key does not have the expected fingerprint'; rm -f {KEYRING}; exit 1; }}"),
         ]));
         cmds.push(v(&["install", "-m", "0644", &sources.display().to_string(), SOURCES]));
+        let prefs = dir.join("zabbly-incus.pref");
+        std::fs::write(&prefs, ZABBLY_PIN)?;
+        cmds.push(v(&["install", "-m", "0644", &prefs.display().to_string(), PREFS]));
         cmds.push(software::apt_get(&["update"]));
         cmds.push(software::apt_get(&["install", "incus"]));
     }
