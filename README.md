@@ -33,7 +33,7 @@ Browser ──HTTPS/WSS──▶ server-manager-web    (user "server-manager", h
                        server-manager-agent  (root)
                             typed RPC from crates/proto: no "run a command" request exists
                             ├─ PAM login, sessions, sudo-mode re-auth
-                            ├─ systemd over D-Bus, journalctl with fixed arguments
+                            ├─ systemd over D-Bus, journalctl with fixed arguments (low priority, read in the background)
                             ├─ /proc/mdstat + sysfs (RAID)
                             └─ smartctl --json (disk health, self-tests)
 ```
@@ -54,10 +54,10 @@ Browser ──HTTPS/WSS──▶ server-manager-web    (user "server-manager", h
 - You sign in with your normal Linux account. The agent checks the password with PAM (`/etc/pam.d/server-manager` → `common-auth` + `common-account`), so expired or locked accounts are refused too.
 - Members of `sudo` or `server-manager-admin` get full access; members of `server-manager-viewer` get a read-only view. Everyone else, and root, is refused.
 - The agent owns the session table. The web process only forwards an opaque token, so if the web process is compromised it still can't do anything without a real login.
-- Disruptive actions (stop, restart, disable; RAID member changes and repair; disk timeout fixes; terminals; anything that creates users, shares, containers or VMs) ask for the password again unless you entered it in the last 5 minutes.
+- Disruptive actions (stopping or restarting services, containers and VMs; enabling or disabling services; starting systemd's own units and targets such as `reboot.target`; RAID member changes and repair; disk timeout fixes; terminals; anything that creates users, shares, containers or VMs) ask for the password again unless you entered it in the last 5 minutes.
 - The file manager runs as root, so it follows the same rule: browsing and changing plain data (homes, `/mnt`, `/media`, `/srv`, other top-level data folders) needs only an admin session, but writing to the top level, system folders or any dot-file (`~/.ssh`, `~/.bashrc`…), and reading secrets (`/etc/shadow`, `/root`, `/etc/ssh`, `~/.ssh`, TLS keys…, or zipping and copying folders that hold them), asks for the password. A stolen session cookie alone can't turn into root.
 - Writes the agent makes in a user's home (rootless Podman's Quadlet files) run as that user, and file-manager writes never follow a symlink at the target, so files a user controls can't steer a root write.
-- Five failed logins per user or per IP within 5 minutes locks that user or IP out for a few minutes. Sessions expire after 30 minutes idle or 12 hours total.
+- Failed logins within 5 minutes lock out: 5 for one account from one address, 10 from one address for any accounts, or 30 for one account from anywhere (high enough that others can't lock you out with a few wrong guesses). Every attempt counts as it starts, so parallel guesses can't slip past, and at most 4 password checks run at once. Sessions expire after 30 minutes idle or 12 hours total.
 - The cookie is `HttpOnly; SameSite=Strict; Secure`. State-changing requests must carry `X-SM-Request: 1` from the same origin, and WebSockets check `Origin`.
 
 ### Disk health (SMART)

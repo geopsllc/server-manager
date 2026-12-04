@@ -441,6 +441,15 @@ impl UnitAction {
     pub fn is_disruptive(self) -> bool {
         matches!(self, UnitAction::Stop | UnitAction::Restart | UnitAction::Disable)
     }
+
+    /// Whether this action on `unit` needs a recent re-auth. Enabling changes what runs
+    /// at every boot; starting a target or one of systemd's own units can do what the
+    /// Reboot button does (reboot.target, poweroff.target, rescue.target…) or open a
+    /// root console (debug-shell.service), so those need it too.
+    pub fn needs_reauth(self, unit: &str) -> bool {
+        let system = unit.ends_with(".target") || unit.starts_with("systemd-") || unit.starts_with("debug-shell") || unit.starts_with("emergency.") || unit.starts_with("rescue.");
+        self.is_disruptive() || self == UnitAction::Enable || (self == UnitAction::Start && system)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1833,4 +1842,19 @@ pub struct JailSettings {
     pub maxretry: u32,
     pub findtime: i64,
     pub bantime: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_actions_that_need_reauth() {
+        use UnitAction::*;
+        assert!(!Start.needs_reauth("nginx.service") && !Reload.needs_reauth("nginx.service"));
+        assert!(Stop.needs_reauth("nginx.service") && Enable.needs_reauth("nginx.service"));
+        for u in ["reboot.target", "poweroff.target", "rescue.target", "debug-shell.service", "systemd-poweroff.service", "emergency.service"] {
+            assert!(Start.needs_reauth(u), "{u}");
+        }
+    }
 }

@@ -142,6 +142,7 @@ async fn main() -> Result<()> {
         None
     } else {
         std::fs::create_dir_all(&args.state_dir).ok();
+        let _ = raidops::KLOG_FILE.set(args.state_dir.join("kernel-disk-events.json"));
         Some(args.state_dir.as_path())
     };
     let agent = Arc::new(Agent {
@@ -184,6 +185,19 @@ async fn main() -> Result<()> {
             tokio::time::sleep(disks::REFRESH_EVERY).await;
         }
     });
+
+    // Log searches that can take minutes on a big journal also run in the background,
+    // at low priority, so pages only read their results.
+    if !args.mock {
+        let logs = agent.clone();
+        tokio::spawn(async move { security::run(&logs.security).await });
+        tokio::spawn(async move {
+            loop {
+                raidops::refresh_kernel_log().await;
+                tokio::time::sleep(raidops::KLOG_REFRESH).await;
+            }
+        });
+    }
 
     let reaper = agent.clone();
     tokio::spawn(async move {
@@ -656,7 +670,7 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             Ok(Response::Units { units })
         }
         Request::UnitAction { session, unit, action } => {
-            let need = if action.is_disruptive() { Need::Elevated } else { Need::Admin };
+            let need = if action.needs_reauth(&unit) { Need::Elevated } else { Need::Admin };
             let s = require!(agent, &session, need);
             if !proto::validate::unit_name(&unit) {
                 return Ok(err(ErrorCode::Invalid, "invalid unit name"));
@@ -1174,10 +1188,11 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             let s = require!(
                 agent,
                 &session,
-                if action == proto::ContainerOp::Remove {
-                    Need::Elevated
-                } else {
+                // Like services and VMs: stopping or restarting needs a recent re-auth.
+                if action == proto::ContainerOp::Start {
                     Need::Admin
+                } else {
+                    Need::Elevated
                 }
             );
             if !proto::validate::container_ref(&id) {

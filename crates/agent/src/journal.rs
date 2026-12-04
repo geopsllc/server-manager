@@ -5,8 +5,24 @@ use proto::JournalLine;
 use serde_json::Value;
 use tokio::process::Command;
 
-pub async fn tail(unit: Option<&str>, lines: u32) -> Result<Vec<JournalLine>> {
+/// journalctl at the lowest CPU and idle I/O priority. Reading a big journal is
+/// background work and shouldn't compete with anything the server is doing.
+pub fn command() -> Command {
     let mut cmd = Command::new("/usr/bin/journalctl");
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            #[cfg(target_os = "linux")]
+            libc::syscall(libc::SYS_ioprio_set, 1 /* IOPRIO_WHO_PROCESS */, 0, 3 << 13 /* IOPRIO_CLASS_IDLE */);
+            Ok(())
+        });
+    }
+    cmd
+}
+
+pub async fn tail(unit: Option<&str>, lines: u32) -> Result<Vec<JournalLine>> {
+    let mut cmd = command();
     cmd.args(["--no-pager", "--output=json", "--lines"]).arg(lines.to_string());
     if let Some(u) = unit {
         cmd.arg("--unit").arg(u);

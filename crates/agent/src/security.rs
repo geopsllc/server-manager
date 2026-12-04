@@ -318,18 +318,17 @@ fn parse_firewall(t: i64, m: &str) -> Option<Ev> {
 
 // ---------- reading ----------
 
-/// journalctl in short-unix format: "SECONDS.MICROS ident[pid]: message".
-async fn journal(args: &[&str], since: i64, mut each: impl FnMut(i64, &str, &str)) -> Result<Option<String>> {
-    let mut child = Command::new("/usr/bin/journalctl")
-        .args(["--no-pager", "--output=short-unix", "--no-hostname", "--quiet"])
-        .arg(format!("--since=@{since}"))
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
+/// journalctl in short-unix format: "SECONDS.MICROS ident[pid]: message". Calls
+/// `each` with the time in microseconds. Returns a note if it stopped early.
+async fn journal(args: &[&str], since: i64, until: Option<i64>, mut each: impl FnMut(i64, &str, &str)) -> Result<Option<String>> {
+    let mut cmd = crate::journal::command();
+    cmd.args(["--no-pager", "--output=short-unix", "--no-hostname", "--quiet"]).arg(format!("--since=@{since}"));
+    if let Some(u) = until {
+        cmd.arg(format!("--until=@{u}"));
+    }
+    let mut child = cmd.args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn()?;
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let deadline = Instant::now() + Duration::from_secs(25);
+    let deadline = Instant::now() + Duration::from_secs(120);
     let mut n = 0;
     loop {
         let next = tokio::time::timeout_at(deadline.into(), lines.next_line()).await;
@@ -344,13 +343,20 @@ async fn journal(args: &[&str], since: i64, mut each: impl FnMut(i64, &str, &str
             return Ok(Some(format!("only the first {MAX_LINES} lines were read")));
         }
         let Some((ts, rest)) = l.split_once(' ') else { continue };
-        let Some(t) = ts.split('.').next().and_then(|s| s.parse::<i64>().ok()) else { continue };
+        let Some(t) = parse_us(ts) else { continue };
         let Some((ident, msg)) = rest.split_once(": ") else { continue };
         let ident = ident.split('[').next().unwrap_or(ident);
         each(t, ident, msg);
     }
     let _ = child.wait().await;
     Ok(None)
+}
+
+/// "1733300000.123456" → microseconds.
+fn parse_us(ts: &str) -> Option<i64> {
+    let (s, f) = ts.split_once('.').unwrap_or((ts, "0"));
+    let frac: String = f.chars().chain(std::iter::repeat('0')).take(6).collect();
+    Some(s.parse::<i64>().ok()? * 1_000_000 + frac.parse::<i64>().ok()?)
 }
 
 pub async fn sshd_config() -> Option<Vec<(String, String)>> {
@@ -411,7 +417,7 @@ impl Scan {
         }
     }
 
-    fn add(&mut self, src: usize, e: Ev) {
+    fn add(&mut self, src: usize, e: &Ev) {
         if e.t < self.since {
             return;
         }
@@ -507,50 +513,292 @@ fn bucket_for(hours: u32) -> i64 {
     }
 }
 
-async fn scan_real(hours: u32) -> Scan {
-    let bucket = bucket_for(hours);
-    let since = (now() - hours as i64 * 3600) / bucket * bucket;
-    let mut s = Scan::new(since, hours, bucket);
+// ---------- background store ----------
+//
+// The logs are read by the agent in the background, never while a page waits:
+// first the last day, then older days backwards (so short windows fill first),
+// then every 30 s only what was logged since. Events older than the longest
+// window are dropped. Kept in memory only: rebuilding after a restart costs
+// one low-priority pass over 30 days of logs, while saving them would mean
+// rewriting megabytes every few minutes.
 
-    s.present[SSH] = Path::new("/usr/sbin/sshd").exists();
-    let mut evs = vec![];
-    s.notes[SSH] = journal(&["--identifier=sshd", "--identifier=sshd-session"], since, |t, _, m| evs.extend(parse_ssh(t, m))).await.unwrap_or_else(|e| Some(format!("{e:#}")));
-    evs.drain(..).for_each(|e| s.add(SSH, e));
+/// The longest window the page offers; older events are dropped.
+pub const KEEP_SECS: i64 = 30 * 86400;
+/// How often new log lines are read.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(30);
+/// Older logs are read in chunks of this size, newest first.
+const BACKFILL_CHUNK: i64 = 86400;
+/// Most events kept per source; the oldest go first.
+const MAX_EVENTS: usize = 1_000_000;
+/// Web server access logs (current and last rotated file are read).
+const WEB_LOGS: [&str; 2] = ["/var/log/nginx/access.log", "/var/log/apache2/access.log"];
+/// Most bytes read from one web log at a time.
+const WEB_READ_MAX: u64 = 32 << 20;
 
-    s.present[SM] = true;
-    s.notes[SM] = journal(&["--unit=server-manager-agent.service"], since, |t, _, m| evs.extend(parse_sm(t, m))).await.unwrap_or_else(|e| Some(format!("{e:#}")));
-    evs.drain(..).for_each(|e| s.add(SM, e));
+#[derive(Default)]
+struct Source {
+    /// Sorted by time.
+    events: std::collections::VecDeque<Ev>,
+    /// Journal sources: newest entry read (µs), and the oldest second covered.
+    hi_us: i64,
+    lo: i64,
+    note: Option<String>,
+}
 
-    s.present[SUDO] = true;
-    s.notes[SUDO] = journal(&["--identifier=sudo", "--identifier=su"], since, |t, id, m| evs.extend(parse_sudo(t, id, m))).await.unwrap_or_else(|e| Some(format!("{e:#}")));
-    evs.drain(..).for_each(|e| s.add(SUDO, e));
+#[derive(Default)]
+pub struct Store {
+    sources: Vec<Source>,
+    /// Web log path → (inode, bytes read).
+    web: HashMap<String, (u64, u64)>,
+    started: bool,
+    refreshed: i64,
+}
 
-    let logs = ["/var/log/nginx/access.log", "/var/log/apache2/access.log"];
-    s.present[WEB] = logs.iter().any(|l| Path::new(l).exists());
-    if !s.present[WEB] {
-        s.notes[WEB] = Some("No nginx or Apache access log on this server (web servers inside containers aren't read)".into());
+/// What a journal source reads.
+fn journal_args(src: usize) -> &'static [&'static str] {
+    match src {
+        SSH => &["--identifier=sshd", "--identifier=sshd-session"],
+        SM => &["--unit=server-manager-agent.service"],
+        SUDO => &["--identifier=sudo", "--identifier=su"],
+        // ufw (or anything else using its "[… BLOCK]" log prefix) logs dropped packets to the kernel log.
+        _ => &["--dmesg", "--grep=BLOCK\\]"],
     }
-    for l in logs {
-        for f in [format!("{l}.1"), l.to_string()] {
-            if let Ok(text) = read_tail(Path::new(&f), 32 << 20) {
-                text.lines().filter_map(parse_web).for_each(|e| s.add(WEB, e));
-            }
+}
+
+fn parse_journal(src: usize, t: i64, ident: &str, m: &str) -> Option<Ev> {
+    match src {
+        SSH => parse_ssh(t, m),
+        SM => parse_sm(t, m),
+        SUDO => parse_sudo(t, ident, m),
+        _ => parse_firewall(t, m),
+    }
+}
+
+const JOURNAL_SOURCES: [usize; 4] = [SSH, SM, SUDO, FW];
+
+impl Store {
+    fn new() -> Self {
+        Store { sources: (0..SOURCES.len()).map(|_| Source::default()).collect(), ..Default::default() }
+    }
+
+    /// Whether older logs are still being read.
+    fn backfilling(&self) -> bool {
+        let oldest = now() - KEEP_SECS;
+        JOURNAL_SOURCES.iter().any(|&i| self.sources[i].lo > oldest)
+    }
+
+    fn append(&mut self, src: usize, mut evs: Vec<Ev>) {
+        let s = &mut self.sources[src];
+        if evs.is_empty() {
+            return;
+        }
+        evs.sort_by_key(|e| e.t);
+        let in_order = s.events.back().is_none_or(|b| b.t <= evs[0].t);
+        s.events.extend(evs);
+        if !in_order {
+            s.events.make_contiguous().sort_by_key(|e| e.t);
         }
     }
 
-    // ufw (or anything else using its "[… BLOCK]" log prefix) logs dropped packets to the kernel log.
-    let mut any = false;
-    s.notes[FW] = journal(&["--dmesg", "--grep=BLOCK\\]"], since, |t, _, m| {
-        any = true;
-        evs.extend(parse_firewall(t, m))
-    })
-    .await
-    .unwrap_or_else(|e| Some(format!("{e:#}")));
-    s.present[FW] = any || Path::new("/usr/sbin/ufw").exists();
+    fn prepend(&mut self, src: usize, mut evs: Vec<Ev>) {
+        evs.sort_by_key(|e| e.t);
+        let s = &mut self.sources[src];
+        for e in evs.into_iter().rev() {
+            s.events.push_front(e);
+        }
+    }
+
+    fn purge(&mut self) {
+        let oldest = now() - KEEP_SECS;
+        for s in self.sources.iter_mut() {
+            while s.events.front().is_some_and(|e| e.t < oldest) {
+                s.events.pop_front();
+            }
+            if s.events.len() > MAX_EVENTS {
+                let extra = s.events.len() - MAX_EVENTS;
+                s.events.drain(..extra);
+                s.note = Some(format!("only the newest {MAX_EVENTS} events are kept"));
+            }
+        }
+    }
+}
+
+/// One background round: new lines from every source, then (while older logs are
+/// still unread) one more day of history per journal source.
+pub async fn refresh(st: &State) {
+    let start = now();
+    let (cursors, web) = {
+        let mut g = st.store.lock().unwrap();
+        if !g.started {
+            g.started = true;
+            for &i in &JOURNAL_SOURCES {
+                g.sources[i].lo = start - BACKFILL_CHUNK;
+                g.sources[i].hi_us = (start - BACKFILL_CHUNK) * 1_000_000;
+            }
+        }
+        (JOURNAL_SOURCES.map(|i| (g.sources[i].hi_us, g.sources[i].lo)), g.web.clone())
+    };
+
+    // New lines.
+    for (k, &src) in JOURNAL_SOURCES.iter().enumerate() {
+        let (hi_us, _) = cursors[k];
+        let mut evs = vec![];
+        let mut newest = hi_us;
+        let note = journal(journal_args(src), hi_us / 1_000_000, None, |t, id, m| {
+            if t > hi_us {
+                newest = newest.max(t);
+                evs.extend(parse_journal(src, t / 1_000_000, id, m));
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Some(format!("{e:#}")));
+        let mut g = st.store.lock().unwrap();
+        g.append(src, evs);
+        let s = &mut g.sources[src];
+        // A stopped read picks up where it ended next round.
+        s.hi_us = newest;
+        s.note = note;
+    }
+
+    // Web server logs.
+    let mut web = web;
+    for path in WEB_LOGS {
+        let evs = read_web(path, &mut web);
+        st.store.lock().unwrap().append(WEB, evs);
+    }
+
+    // One more day of history.
+    let oldest = start - KEEP_SECS;
+    for (k, &src) in JOURNAL_SOURCES.iter().enumerate() {
+        let (_, lo) = cursors[k];
+        if lo <= oldest {
+            continue;
+        }
+        let from = (lo - BACKFILL_CHUNK).max(oldest);
+        let mut evs = vec![];
+        let note = journal(journal_args(src), from, Some(lo), |t, id, m| {
+            if t < lo * 1_000_000 {
+                evs.extend(parse_journal(src, t / 1_000_000, id, m));
+            }
+        })
+        .await
+        .unwrap_or_else(|e| Some(format!("{e:#}")));
+        let mut g = st.store.lock().unwrap();
+        g.prepend(src, evs);
+        let s = &mut g.sources[src];
+        s.lo = from;
+        if note.is_some() {
+            s.note = Some("some older log lines were skipped (too many)".into());
+        }
+    }
+
+    let mut g = st.store.lock().unwrap();
+    g.web = web;
+    g.purge();
+    g.refreshed = start;
+}
+
+/// Runs the store forever: back-to-back rounds while history is being read, then every 30 s.
+pub async fn run(st: &State) {
+    loop {
+        refresh(st).await;
+        let busy = st.store.lock().unwrap().backfilling();
+        if !busy {
+            tokio::time::sleep(REFRESH_EVERY).await;
+        }
+    }
+}
+
+/// New lines of a web access log since the last read; follows rotation to `.1`.
+fn read_web(path: &str, seen: &mut HashMap<String, (u64, u64)>) -> Vec<Ev> {
+    use std::os::unix::fs::MetadataExt;
+    let oldest = now() - KEEP_SECS;
+    let Ok(meta) = std::fs::metadata(path) else {
+        seen.remove(path);
+        return vec![];
+    };
+    let rotated = format!("{path}.1");
+    let mut text = String::new();
+    match seen.get(path).copied() {
+        None => {
+            // First read: the tails of the last rotated file and the current one.
+            if let Ok(t) = read_tail(Path::new(&rotated), WEB_READ_MAX) {
+                text.push_str(&t);
+            }
+            let (t, used) = read_from(Path::new(path), meta.len().saturating_sub(WEB_READ_MAX), meta.len());
+            text.push_str(&t);
+            seen.insert(path.into(), (meta.ino(), used));
+        }
+        Some((ino, off)) => {
+            let mut from = off;
+            if ino != meta.ino() || meta.len() < off {
+                // Rotated: finish the old file, then read the new one from the start.
+                if let Ok(m1) = std::fs::metadata(&rotated) {
+                    if m1.ino() == ino && m1.len() > off {
+                        text.push_str(&read_from(Path::new(&rotated), off.max(m1.len().saturating_sub(WEB_READ_MAX)), m1.len()).0);
+                    }
+                }
+                from = 0;
+            }
+            let (t, used) = read_from(Path::new(path), from.max(meta.len().saturating_sub(WEB_READ_MAX)), meta.len());
+            text.push_str(&t);
+            seen.insert(path.into(), (meta.ino(), used));
+        }
+    }
+    text.lines().filter_map(parse_web).filter(|e| e.t >= oldest).collect()
+}
+
+/// Whole lines of a file from byte `from` up to `to`, and the offset after the last
+/// complete line (a line still being written is read next time).
+fn read_from(p: &Path, from: u64, to: u64) -> (String, u64) {
+    let Ok(mut f) = std::fs::File::open(p) else { return (String::new(), from) };
+    if to <= from || f.seek(SeekFrom::Start(from)).is_err() {
+        return (String::new(), from.min(to));
+    }
+    let mut buf = vec![];
+    if f.take(to - from).read_to_end(&mut buf).is_err() {
+        return (String::new(), from);
+    }
+    let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return (String::new(), from) };
+    buf.truncate(end + 1);
+    let mut s = String::from_utf8_lossy(&buf).into_owned();
+    // Started mid-line (after skipping ahead): drop the partial first line.
+    if from > 0 {
+        let mut prev = [0u8];
+        let at_line_start = std::fs::File::open(p).and_then(|mut f| f.seek(SeekFrom::Start(from - 1)).and_then(|_| f.read_exact(&mut prev))).is_ok_and(|_| prev[0] == b'\n');
+        if !at_line_start {
+            s = s.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or_default();
+        }
+    }
+    (s, from + end as u64 + 1)
+}
+
+/// The window's numbers, from what the background reader has collected.
+fn scan_store(g: &Store, hours: u32) -> Scan {
+    let bucket = bucket_for(hours);
+    let since = (now() - hours as i64 * 3600) / bucket * bucket;
+    let mut s = Scan::new(since, hours, bucket);
+    for (i, src) in g.sources.iter().enumerate() {
+        let start = src.events.partition_point(|e| e.t < since);
+        for e in src.events.range(start..) {
+            s.add(i, e);
+        }
+        s.notes[i] = src.note.clone();
+        if JOURNAL_SOURCES.contains(&i) && (!g.started || src.lo > since.max(now() - KEEP_SECS)) {
+            s.notes[i] = Some("Still reading older logs in the background; this window isn't complete yet".into());
+        }
+    }
+    s.present[SSH] = Path::new("/usr/sbin/sshd").exists();
+    s.present[SM] = true;
+    s.present[SUDO] = true;
+    s.present[WEB] = WEB_LOGS.iter().any(|l| Path::new(l).exists());
+    if !s.present[WEB] {
+        s.notes[WEB] = Some("No nginx or Apache access log on this server (web servers inside containers aren't read)".into());
+    }
+    s.present[FW] = !g.sources[FW].events.is_empty() || Path::new("/usr/sbin/ufw").exists();
     if !s.present[FW] {
         s.notes[FW] = Some("No firewall that logs blocked connections (ufw)".into());
     }
-    evs.drain(..).for_each(|e| s.add(FW, e));
     s
 }
 
@@ -633,37 +881,34 @@ async fn checks(ov: &SecurityOverview, f: &Fail2ban, mock: bool) -> Vec<SecCheck
 // ---------- state, cache, mock ----------
 
 pub struct State {
-    cache: tokio::sync::Mutex<HashMap<u32, (Instant, SecurityOverview)>>,
+    store: std::sync::Mutex<Store>,
 }
 
 impl State {
     pub fn new() -> Self {
-        State { cache: tokio::sync::Mutex::new(HashMap::new()) }
+        State { store: std::sync::Mutex::new(Store::new()) }
     }
 }
 
 pub async fn overview(st: &State, f2b: &'static fail2ban::State, sw: &'static software::State, hours: u32) -> SecurityOverview {
-    let hours = hours.clamp(1, 24 * 30);
+    let hours = hours.clamp(1, (KEEP_SECS / 3600) as u32);
     let f = fail2ban::status(f2b, sw).await;
     let bans = fail2ban::bans(&f);
-    let mut ov = {
-        // Logs are scanned at most every 20 s per window; fail2ban's state is always fresh.
-        let mut cache = st.cache.lock().await;
-        match cache.get(&hours) {
-            Some((at, ov)) if at.elapsed() < Duration::from_secs(20) => ov.clone(),
-            _ => {
-                let scan = match &f2b.mock {
-                    Some(m) => {
-                        let mut s = Scan::new(0, hours, bucket_for(hours));
-                        m.lock().unwrap().fill(&mut s, hours);
-                        s
-                    }
-                    None => scan_real(hours).await,
-                };
-                let ov = scan.finish(hours, &HashMap::new());
-                cache.insert(hours, (Instant::now(), ov.clone()));
-                ov
+    let mut ov = match &f2b.mock {
+        Some(m) => {
+            let mut s = Scan::new(0, hours, bucket_for(hours));
+            m.lock().unwrap().fill(&mut s, hours);
+            s.finish(hours, &HashMap::new())
+        }
+        None => {
+            let g = st.store.lock().unwrap();
+            let refreshed = g.refreshed;
+            let mut ov = scan_store(&g, hours).finish(hours, &HashMap::new());
+            drop(g);
+            if refreshed > 0 {
+                ov.scanned = refreshed;
             }
+            ov
         }
     };
     for o in ov.offenders.iter_mut() {
@@ -750,7 +995,7 @@ impl Mock {
                     let kind = if u == "root" || u == "admin" { Kind::Fail } else { Kind::InvalidUser };
                     (SSH, Ev { t, kind, ip: Some(ip_a), user: Some(u.into()), detail: if kind == Kind::Fail { "wrong password".into() } else { "no such user".into() } })
                 };
-                s.add(src, ev);
+                s.add(src, &ev);
             }
         }
         // Port scans the firewall dropped.
@@ -758,15 +1003,15 @@ impl Mock {
             let t = since + (self.rnd() % span) as i64;
             let port = [23, 3389, 445, 5900, 8080, 6379, 1433][(self.rnd() % 7) as usize];
             let ip: IpAddr = format!("198.51.100.{}", 100 + (i % 40)).parse().unwrap();
-            s.add(FW, Ev { t, kind: Kind::Blocked, ip: Some(ip), user: None, detail: format!("TCP port {port}") });
+            s.add(FW, &Ev { t, kind: Kind::Blocked, ip: Some(ip), user: None, detail: format!("TCP port {port}") });
         }
         // Someone's sudo typo.
-        s.add(SUDO, Ev { t: end - 5400, kind: Kind::Fail, ip: None, user: Some("georgi".into()), detail: "sudo: wrong password (to georgi)".into() });
+        s.add(SUDO, &Ev { t: end - 5400, kind: Kind::Fail, ip: None, user: Some("georgi".into()), detail: "sudo: wrong password (to georgi)".into() });
         // Legitimate logins, and one from an attacker address.
         for (i, (ip, user, src, how)) in [("192.168.1.20", "georgi", SSH, "publickey"), ("192.168.1.20", "admin", SM, "password"), ("192.168.1.31", "georgi", SSH, "publickey"), ("203.0.113.9", "root", SSH, "password")].into_iter().enumerate() {
             let t = end - 600 - i as i64 * 7000;
             if t >= since {
-                s.add(src, Ev { t, kind: Kind::Success, ip: ip.parse().ok(), user: Some(user.into()), detail: how.into() });
+                s.add(src, &Ev { t, kind: Kind::Success, ip: ip.parse().ok(), user: Some(user.into()), detail: how.into() });
             }
         }
     }
@@ -776,20 +1021,122 @@ impl Mock {
 mod tests {
     use super::*;
 
-    /// Prints this machine's real scan: `cargo test -p server-manager-agent real_scan -- --ignored --nocapture`.
+    /// Times the background reader on this machine's real logs:
+    /// `cargo test -p server-manager-agent real_scan -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore]
     async fn real_scan() {
-        let hours = std::env::var("SM_HOURS").ok().and_then(|h| h.parse().ok()).unwrap_or(1);
+        let st = State::new();
+        let total = Instant::now();
+        let mut round = 0;
+        loop {
+            let t = Instant::now();
+            refresh(&st).await;
+            round += 1;
+            let g = st.store.lock().unwrap();
+            let counts: Vec<String> = SOURCES.iter().enumerate().map(|(i, s)| format!("{}={}", s.0, g.sources[i].events.len())).collect();
+            println!("round {round:>2}: {:>6.2}s  {}", t.elapsed().as_secs_f64(), counts.join(" "));
+            if !g.backfilling() {
+                break;
+            }
+        }
+        println!("history read in {:.1}s", total.elapsed().as_secs_f64());
         let t = Instant::now();
-        let mut ov = scan_real(hours).await.finish(hours, &HashMap::new());
-        ov.checks = checks(&ov, &Fail2ban::default(), false).await;
-        ov.fail2ban.history = fail2ban::history(fail2ban::LOG, 300);
-        println!("{}\nscan took {:?}", serde_json::to_string_pretty(&ov).unwrap(), t.elapsed());
+        refresh(&st).await;
+        println!("an ordinary 30 s round: {:.3}s", t.elapsed().as_secs_f64());
+        for hours in [1, 24, 168, 720] {
+            let t = Instant::now();
+            let ov = scan_store(&st.store.lock().unwrap(), hours).finish(hours, &HashMap::new());
+            let fails: Vec<String> = ov.sources.iter().map(|s| format!("{}={}{}", s.id, s.failures, if s.note.is_some() { "*" } else { "" })).collect();
+            println!("page {hours:>3}h: {:>7.2}ms  {} offenders  {}", t.elapsed().as_secs_f64() * 1000.0, ov.offenders.len(), fails.join(" "));
+        }
+        let t = Instant::now();
+        raidops_probe().await;
+        println!("disk history (90 days): {:.1}s", t.elapsed().as_secs_f64());
+    }
+
+    async fn raidops_probe() {
+        crate::raidops::refresh_kernel_log().await;
     }
 
     fn ip(s: &str) -> Option<IpAddr> {
         s.parse().ok()
+    }
+
+    #[test]
+    fn journal_micros() {
+        assert_eq!(parse_us("1733300000.123456"), Some(1_733_300_000_123_456));
+        assert_eq!(parse_us("1733300000.5"), Some(1_733_300_000_500_000));
+        assert_eq!(parse_us("1733300000"), Some(1_733_300_000_000_000));
+        assert_eq!(parse_us("x"), None);
+    }
+
+    fn ev(t: i64) -> Ev {
+        Ev { t, kind: Kind::Fail, ip: ip("203.0.113.5"), user: None, detail: String::new() }
+    }
+
+    #[test]
+    fn store_keeps_order_and_drops_old() {
+        let n = now();
+        let mut st = Store::new();
+        st.append(SSH, vec![ev(n - 100), ev(n - 50)]);
+        st.append(SSH, vec![ev(n - 10)]);
+        // History read later lands in front.
+        st.prepend(SSH, vec![ev(n - 3000), ev(n - KEEP_SECS - 10)]);
+        // Late, out-of-order lines are put in place.
+        st.append(SSH, vec![ev(n - 60)]);
+        let ts: Vec<i64> = st.sources[SSH].events.iter().map(|e| e.t - n).collect();
+        assert_eq!(ts, [-KEEP_SECS - 10, -3000, -100, -60, -50, -10]);
+        st.purge();
+        assert_eq!(st.sources[SSH].events.len(), 5);
+        st.started = true;
+        for &i in &JOURNAL_SOURCES {
+            st.sources[i].lo = n - KEEP_SECS;
+        }
+        let sc = scan_store(&st, 1);
+        assert_eq!(sc.per_source[SSH].0, 5);
+        assert!(sc.notes[SSH].is_none());
+    }
+
+    #[test]
+    fn web_log_reads_only_new_lines_and_follows_rotation() {
+        let dir = std::env::temp_dir().join(format!("sm-weblog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("access.log");
+        let path = log.to_str().unwrap().to_string();
+        let line = |code: u16| format!("203.0.113.9 - - [{}] \"GET /wp-login.php HTTP/1.1\" {code} 10 \"-\" \"x\"\n", clf_now());
+        std::fs::write(&log, line(404)).unwrap();
+        let mut seen = HashMap::new();
+        assert_eq!(read_web(&path, &mut seen).len(), 1);
+        assert_eq!(read_web(&path, &mut seen).len(), 0);
+        // A half-written line waits for its end.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        use std::io::Write;
+        let l = line(404);
+        f.write_all(l[..20].as_bytes()).unwrap();
+        assert_eq!(read_web(&path, &mut seen).len(), 0);
+        f.write_all(l[20..].as_bytes()).unwrap();
+        assert_eq!(read_web(&path, &mut seen).len(), 1);
+        // Rotation: the rest of the old file, then the new one.
+        f.write_all(line(401).as_bytes()).unwrap();
+        drop(f);
+        std::fs::rename(&log, dir.join("access.log.1")).unwrap();
+        std::fs::write(&log, line(404)).unwrap();
+        assert_eq!(read_web(&path, &mut seen).len(), 2);
+        assert_eq!(read_web(&path, &mut seen).len(), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn clf_now() -> String {
+        // SAFETY: gmtime_r only writes into the struct we pass.
+        let tm = unsafe {
+            let t = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::gmtime_r(&t, &mut tm);
+            tm
+        };
+        const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{:02}/{}/{}:{:02}:{:02}:{:02} +0000", tm.tm_mday, M[tm.tm_mon as usize], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec)
     }
 
     #[test]
@@ -850,11 +1197,11 @@ mod tests {
         let mut s = Scan::new(1000, 1, 300);
         let a = ip("203.0.113.5");
         for i in 0..3 {
-            s.add(SSH, Ev { t: 1000 + i * 400, kind: Kind::Fail, ip: a, user: Some("root".into()), detail: String::new() });
+            s.add(SSH, &Ev { t: 1000 + i * 400, kind: Kind::Fail, ip: a, user: Some("root".into()), detail: String::new() });
         }
-        s.add(SSH, Ev { t: 1500, kind: Kind::Success, ip: a, user: Some("root".into()), detail: "password".into() });
-        s.add(FW, Ev { t: 1100, kind: Kind::Blocked, ip: ip("198.51.100.1"), user: None, detail: String::new() });
-        s.add(SSH, Ev { t: 10, kind: Kind::Fail, ip: a, user: None, detail: String::new() }); // before the window
+        s.add(SSH, &Ev { t: 1500, kind: Kind::Success, ip: a, user: Some("root".into()), detail: "password".into() });
+        s.add(FW, &Ev { t: 1100, kind: Kind::Blocked, ip: ip("198.51.100.1"), user: None, detail: String::new() });
+        s.add(SSH, &Ev { t: 10, kind: Kind::Fail, ip: a, user: None, detail: String::new() }); // before the window
         let mut bans = HashMap::new();
         bans.insert("203.0.113.5".to_string(), vec!["sshd".to_string()]);
         let ov = s.finish(1, &bans);

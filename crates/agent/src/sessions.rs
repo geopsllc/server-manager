@@ -10,7 +10,22 @@ pub const MAX_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 pub const ELEVATED_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 const FAIL_WINDOW: Duration = Duration::from_secs(5 * 60);
-const MAX_FAILS: usize = 5;
+/// Failed logins allowed per window, by key kind: one account from one address,
+/// one address (any account), one account (from anywhere). The per-account limit
+/// is higher so someone else can't lock you out with a handful of wrong guesses.
+const MAX_FAILS_USER_AT_ADDR: usize = 5;
+const MAX_FAILS_ADDR: usize = 10;
+const MAX_FAILS_USER: usize = 30;
+/// Past this many tracked keys, expired ones are pruned on every insert.
+const MAX_KEYS: usize = 50_000;
+
+fn max_fails(key: &str) -> usize {
+    match key.split_once(':').map(|(k, _)| k) {
+        Some("ua") => MAX_FAILS_USER_AT_ADDR,
+        Some("a") => MAX_FAILS_ADDR,
+        _ => MAX_FAILS_USER,
+    }
+}
 
 struct Session {
     username: String,
@@ -108,21 +123,35 @@ impl Sessions {
         let now = Instant::now();
         let map = self.failures.lock().unwrap();
         keys.iter().any(|k| {
-            map.get(k).is_some_and(|v| v.iter().filter(|t| now - **t <= FAIL_WINDOW).count() >= MAX_FAILS)
+            map.get(k).is_some_and(|v| v.iter().filter(|t| now - **t <= FAIL_WINDOW).count() >= max_fails(k))
         })
     }
 
     pub fn record_failure(&self, keys: &[String]) {
         let mut map = self.failures.lock().unwrap();
+        if map.len() > MAX_KEYS {
+            let now = Instant::now();
+            map.retain(|_, v| {
+                v.retain(|t| now - *t <= FAIL_WINDOW);
+                !v.is_empty()
+            });
+        }
         for k in keys {
             map.entry(k.clone()).or_default().push(Instant::now());
         }
     }
 
-    pub fn clear_failures(&self, keys: &[String]) {
+    /// Takes back one failure counted up front for an attempt that then succeeded
+    /// (attempts count before the password check, so parallel guesses can't slip past).
+    pub fn forget_one(&self, keys: &[String]) {
         let mut map = self.failures.lock().unwrap();
         for k in keys {
-            map.remove(k);
+            if let Some(v) = map.get_mut(k) {
+                v.pop();
+                if v.is_empty() {
+                    map.remove(k);
+                }
+            }
         }
     }
 }
@@ -134,5 +163,49 @@ fn info(token: &str, s: &Session) -> SessionInfo {
         username: s.username.clone(),
         role: s.role,
         elevated_secs: if s.role == Role::Admin { left.as_secs() } else { 0 },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(user: &str, addr: &str) -> Vec<String> {
+        vec![format!("u:{user}"), format!("a:{addr}"), format!("ua:{user}@{addr}")]
+    }
+
+    #[test]
+    fn limits_per_kind() {
+        let s = Sessions::new();
+        // Five misses for one account from one address lock that pair only.
+        for _ in 0..5 {
+            s.record_failure(&keys("alice", "203.0.113.5"));
+        }
+        assert!(s.rate_limited(&keys("alice", "203.0.113.5")));
+        assert!(!s.rate_limited(&keys("alice", "192.168.1.20")), "the owner can still log in from elsewhere");
+        // One address guessing many accounts is stopped at ten.
+        for i in 0..5 {
+            s.record_failure(&keys(&format!("u{i}"), "203.0.113.5"));
+        }
+        assert!(s.rate_limited(&keys("bob", "203.0.113.5")));
+        // One account guessed from many addresses is stopped at thirty.
+        for i in 0..30 {
+            s.record_failure(&keys("carol", &format!("198.51.100.{i}")));
+        }
+        assert!(s.rate_limited(&keys("carol", "192.168.1.20")));
+    }
+
+    #[test]
+    fn success_takes_back_only_its_own_count() {
+        let s = Sessions::new();
+        let k = keys("alice", "203.0.113.5");
+        for _ in 0..4 {
+            s.record_failure(&k);
+        }
+        s.record_failure(&k); // the attempt in flight
+        assert!(s.rate_limited(&k), "a fifth attempt in flight already counts");
+        s.forget_one(&k); // it succeeded
+        assert!(!s.rate_limited(&k));
+        assert_eq!(s.failures.lock().unwrap()[&k[0]].len(), 4);
     }
 }

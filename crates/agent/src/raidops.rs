@@ -20,7 +20,6 @@ const MDADM: &str = "/usr/sbin/mdadm";
 const SFDISK: &str = "/usr/sbin/sfdisk";
 const LSBLK: &str = "/usr/bin/lsblk";
 const UDEVADM: &str = "/usr/bin/udevadm";
-const JOURNALCTL: &str = "/usr/bin/journalctl";
 const SMARTCTL: &str = "/usr/sbin/smartctl";
 pub const RULES: &str = "/etc/udev/rules.d/61-server-manager-disk-timeouts.rules";
 
@@ -651,6 +650,76 @@ pub fn parse_events(text: &str, ata_port: &HashMap<String, String>) -> HashMap<S
     out
 }
 
+/// Where the kernel-log matches are kept between restarts (set by main; unset in mock).
+pub static KLOG_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static KLOG: tokio::sync::Mutex<KernelLog> = tokio::sync::Mutex::const_new(KernelLog { loaded: false, scanned: 0, lines: vec![] });
+/// The latest result, for requests (which never wait on the search).
+static KLOG_TEXT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// How far back disk trouble is looked for; older lines are dropped.
+const KLOG_DAYS: i64 = 90;
+pub const KLOG_REFRESH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Called by the agent's background loop: brings the saved disk-trouble lines up to date.
+pub async fn refresh_kernel_log() {
+    let text = KLOG.lock().await.refresh().await;
+    *KLOG_TEXT.lock().unwrap() = text;
+}
+
+/// The kernel-log lines about disk trouble from the past 90 days. Searching 90 days
+/// of a multi-GB journal takes minutes of CPU, so it's done once in the background
+/// (and saved); after that only what was logged since the last search is read.
+#[derive(serde::Serialize, Deserialize)]
+struct KernelLog {
+    #[serde(skip)]
+    loaded: bool,
+    /// Unix seconds when the last search started.
+    scanned: i64,
+    /// Matching lines, short-unix format.
+    lines: Vec<String>,
+}
+
+impl KernelLog {
+    async fn refresh(&mut self) -> String {
+        let file = KLOG_FILE.get();
+        if !self.loaded {
+            self.loaded = true;
+            if let Some(saved) = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<KernelLog>(&b).ok()) {
+                self.scanned = saved.scanned;
+                self.lines = saved.lines;
+            }
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let oldest = now - KLOG_DAYS * 86400;
+        {
+            // A little overlap so nothing logged during the last search is missed; repeats are dropped below.
+            let since = if self.scanned > oldest { self.scanned - 60 } else { oldest };
+            let out = crate::journal::command()
+                .args(["_TRANSPORT=kernel", "--no-pager", "-o", "short-unix", "--grep", "Disk failure on|hard resetting link"])
+                .arg(format!("--since=@{since}"))
+                .stderr(Stdio::null())
+                .output()
+                .await;
+            // exit 1 just means nothing matched.
+            if let Some(out) = out.ok().filter(|o| o.status.success() || o.status.code() == Some(1)) {
+                let seen: std::collections::HashSet<String> = self.lines.iter().cloned().collect();
+                let text = String::from_utf8_lossy(&out.stdout);
+                self.lines.extend(text.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit()) && !seen.contains(*l)).map(str::to_string));
+                self.scanned = now;
+            }
+        }
+        self.lines.retain(|l| l.split_whitespace().next().and_then(|t| t.parse::<f64>().ok()).is_some_and(|t| t as i64 >= oldest));
+        if let Some(f) = file {
+            if let Ok(b) = serde_json::to_vec(&*self) {
+                let tmp = f.with_extension("tmp");
+                if std::fs::write(&tmp, b).is_ok() {
+                    let _ = std::fs::rename(&tmp, f);
+                }
+            }
+        }
+        self.lines.join("\n")
+    }
+}
+
 async fn kernel_events() -> HashMap<String, Events> {
     // ataN port of each SATA disk, from its sysfs path (…/ata3/host2/…/block/sdc).
     let mut ports = HashMap::new();
@@ -664,12 +733,7 @@ async fn kernel_events() -> HashMap<String, Events> {
             }
         }
     }
-    let text = run(
-        JOURNALCTL,
-        &["_TRANSPORT=kernel", "--since=-90d", "--no-pager", "-o", "short-unix", "--grep", "Disk failure on|hard resetting link"],
-    )
-    .await
-    .unwrap_or_default();
+    let text = KLOG_TEXT.lock().unwrap().clone();
     parse_events(&text, &ports)
 }
 
