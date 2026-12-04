@@ -169,6 +169,7 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> VmOve
         let mut o = m.lock().unwrap().overview();
         o.job = job;
         o.creating = creating;
+        hide_in_progress(&mut o);
         return o;
     }
     let mut o = VmOverview {
@@ -188,7 +189,15 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> VmOve
     if let Err(e) = load(&mut o).await {
         o.error = Some(format!("{e:#}"));
     }
+    hide_in_progress(&mut o);
     o
+}
+
+/// Incus lists a new VM as soon as it exists, while it is still being set up
+/// and started; show only its "creating" row until that finishes.
+fn hide_in_progress(o: &mut VmOverview) {
+    let busy: Vec<&str> = o.creating.iter().filter(|c| c.error.is_none()).map(|c| c.name.as_str()).collect();
+    o.instances.retain(|v| !busy.contains(&v.name.as_str()));
 }
 
 async fn load(o: &mut VmOverview) -> Result<()> {
@@ -842,6 +851,16 @@ pub async fn exit_code(op: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creating_vm_shows_once() {
+        let vm = |n: &str| Vm { name: n.into(), ..Default::default() };
+        let mk = |n: &str, err: Option<&str>| VmCreating { name: n.into(), image: String::new(), progress: String::new(), error: err.map(Into::into), started: 0 };
+        let mut o = VmOverview { instances: vec![vm("a"), vm("new"), vm("bad")], creating: vec![mk("new", None), mk("bad", Some("x"))], ..Default::default() };
+        hide_in_progress(&mut o);
+        let names: Vec<&str> = o.instances.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["a", "bad"]);
+    }
 
     #[test]
     fn streams_catalog() {
