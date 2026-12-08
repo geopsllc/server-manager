@@ -254,7 +254,7 @@ fn parse_history_line(l: &str, offset: i64) -> Option<SecEvent> {
         ("Restore", "Ban") => ("ban", words.next()?),
         _ => return None,
     };
-    proto::validate::ip(ip).then(|| SecEvent { t, source: "fail2ban".into(), kind: kind.into(), ip: Some(ip.into()), user: None, detail: jail.into() })
+    proto::validate::ip(ip).then(|| SecEvent { t, source: "fail2ban".into(), kind: kind.into(), ip: Some(ip.into()), user: None, detail: jail.into(), failures: 0 })
 }
 
 // ---------- Server Manager's jail file ----------
@@ -568,7 +568,7 @@ pub async fn ban(st: &State, jail: &str, ip: &str) -> Result<String> {
             j.banned_now += 1;
             j.banned_total += 1;
         }
-        m.f2b.history.insert(0, SecEvent { t: crate::security::now(), source: "fail2ban".into(), kind: "ban".into(), ip: Some(ip.into()), user: None, detail: jail.into() });
+        m.f2b.history.insert(0, SecEvent { t: crate::security::now(), source: "fail2ban".into(), kind: "ban".into(), ip: Some(ip.into()), user: None, detail: jail.into(), failures: 0 });
         return Ok(format!("{ip} is banned in {jail}"));
     }
     client(&["set", jail, "banip", ip]).await?;
@@ -587,7 +587,7 @@ pub async fn unban(st: &State, jail: &str, ip: &str) -> Result<String> {
                 j.banned_now -= 1;
             }
         }
-        m.f2b.history.insert(0, SecEvent { t: crate::security::now(), source: "fail2ban".into(), kind: "unban".into(), ip: Some(ip.into()), user: None, detail: if jail.is_empty() { "all".into() } else { jail.into() } });
+        m.f2b.history.insert(0, SecEvent { t: crate::security::now(), source: "fail2ban".into(), kind: "unban".into(), ip: Some(ip.into()), user: None, detail: if jail.is_empty() { "all".into() } else { jail.into() }, failures: 0 });
         return Ok(format!("{ip} is no longer banned"));
     }
     if jail.is_empty() {

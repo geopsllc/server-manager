@@ -383,14 +383,13 @@
         <div class="block-head"><h2>Successful logins</h2>{@render more('logins', ov.logins.length)}</div>
         <div class="panel feed">
           {#each few('logins', ov.logins) as e}
-            {@const hostile = ov.offenders.find((o) => o.ip === e.ip && !o.local && o.sources.some((s) => s !== 'firewall'))}
             <div class="ev">
               <span class="faint small nowrap t" title={time(e.t * 1000)}>{ago(e.t * 1000)}</span>
               <span class="src" style:--c={COLORS[e.source]}>{LABELS[e.source] ?? e.source}</span>
               <span class="what small">
                 <span class="mono">{e.user ?? '?'}</span><span class="faint">@</span><span class="mono">{e.ip ?? 'local'}</span>{#if e.detail}<span class="faint">{` · ${e.detail === 'publickey' ? 'key' : e.detail}`}</span>{/if}
               </span>
-              {#if hostile}<span class="pill bad k">after {hostile.failures} failures</span>{/if}
+              {#if e.failures}<span class="pill bad k" title="Failed attempts from this address in the hour before this login">after {e.failures} failure{e.failures === 1 ? '' : 's'}</span>{/if}
             </div>
           {:else}
             <p class="muted small pad">No logins in this period.</p>

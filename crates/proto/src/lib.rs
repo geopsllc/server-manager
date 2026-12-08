@@ -1723,6 +1723,10 @@ pub struct SecEvent {
     pub ip: Option<String>,
     pub user: Option<String>,
     pub detail: String,
+    /// On a login: failed attempts from its address in the hour before it,
+    /// back to that address's previous login (0 for LAN addresses).
+    #[serde(default)]
+    pub failures: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

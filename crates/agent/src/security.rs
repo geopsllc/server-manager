@@ -377,6 +377,9 @@ pub async fn sshd_config() -> Option<Vec<(String, String)>> {
 
 // ---------- aggregation ----------
 
+/// How far back a login looks for failures from its address.
+const LOGIN_LOOKBACK: i64 = 3600;
+
 #[derive(Default)]
 struct Agg {
     failures: u32,
@@ -394,6 +397,10 @@ struct Scan {
     per_source: Vec<(u32, std::collections::HashSet<IpAddr>)>,
     offenders: HashMap<IpAddr, Agg>,
     successes: HashMap<IpAddr, ()>,
+    /// Failed logins (not probes or firewall blocks) and logins, per address, to
+    /// count the failures right before each login.
+    fail_times: HashMap<IpAddr, Vec<i64>>,
+    login_times: HashMap<IpAddr, Vec<i64>>,
     recent: Vec<std::collections::VecDeque<SecEvent>>,
     logins: std::collections::VecDeque<SecEvent>,
     present: Vec<bool>,
@@ -410,6 +417,8 @@ impl Scan {
             per_source: (0..SOURCES.len()).map(|_| (0, Default::default())).collect(),
             offenders: HashMap::new(),
             successes: HashMap::new(),
+            fail_times: HashMap::new(),
+            login_times: HashMap::new(),
             recent: (0..SOURCES.len()).map(|_| Default::default()).collect(),
             logins: Default::default(),
             present: vec![false; SOURCES.len()],
@@ -421,10 +430,11 @@ impl Scan {
         if e.t < self.since {
             return;
         }
-        let se = SecEvent { t: e.t, source: SOURCES[src].0.into(), kind: e.kind.name().into(), ip: e.ip.map(|i| i.to_string()), user: e.user.clone(), detail: e.detail.clone() };
+        let se = SecEvent { t: e.t, source: SOURCES[src].0.into(), kind: e.kind.name().into(), ip: e.ip.map(|i| i.to_string()), user: e.user.clone(), detail: e.detail.clone(), failures: 0 };
         if e.kind == Kind::Success {
             if let Some(ip) = e.ip {
                 self.successes.insert(ip, ());
+                self.login_times.entry(ip).or_default().push(e.t);
             }
             self.logins.push_back(se);
             if self.logins.len() > 50 {
@@ -438,6 +448,9 @@ impl Scan {
         }
         let ps = &mut self.per_source[src];
         ps.0 += 1;
+        if let (Some(ip), Kind::Fail | Kind::InvalidUser) = (e.ip, e.kind) {
+            self.fail_times.entry(ip).or_default().push(e.t);
+        }
         if let Some(ip) = e.ip {
             ps.1.insert(ip);
             let a = self.offenders.entry(ip).or_insert_with(|| Agg { first: e.t, ..Default::default() });
@@ -494,6 +507,16 @@ impl Scan {
         // Sources are read one after another, so sort by time: newest first.
         let mut logins: Vec<SecEvent> = self.logins.into_iter().collect();
         logins.sort_by(|a, b| b.t.cmp(&a.t));
+        for l in logins.iter_mut() {
+            let Some(ip) = l.ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok()) else { continue };
+            if is_local(&ip) {
+                continue;
+            }
+            // From the address's previous login, or an hour back, to this login.
+            let prev = self.login_times.get(&ip).and_then(|ts| ts.iter().copied().filter(|&t| t < l.t).max()).unwrap_or(i64::MIN);
+            let from = prev.max(l.t - LOGIN_LOOKBACK);
+            l.failures = self.fail_times.get(&ip).map(|ts| ts.iter().filter(|&&t| t > from && t <= l.t).count() as u32).unwrap_or(0);
+        }
         let sources = SOURCES
             .iter()
             .enumerate()
@@ -809,9 +832,17 @@ async fn checks(ov: &SecurityOverview, f: &Fail2ban, mock: bool) -> Vec<SecCheck
     let mut add = |id: &str, level: &str, title: String, detail: String| out.push(SecCheck { id: id.into(), level: level.into(), title, detail });
 
     // Someone who kept failing and then got in.
-    for o in ov.offenders.iter().filter(|o| o.succeeded && !o.local && o.sources.iter().any(|s| s != "firewall")).take(5) {
-        let who = ov.logins.iter().find(|l| l.ip.as_deref() == Some(&o.ip)).and_then(|l| l.user.clone()).unwrap_or_default();
-        add("breach", "bad", format!("{} logged in after {} failed attempts", o.ip, o.failures), format!("A successful login{} came from an address that also failed {} times in this period. If that wasn't you, change that account's password and check its SSH keys.", if who.is_empty() { String::new() } else { format!(" as {who}") }, o.failures));
+    let mut seen: Vec<&str> = vec![];
+    for l in ov.logins.iter().filter(|l| l.failures > 0) {
+        let ip = l.ip.as_deref().unwrap_or("");
+        if seen.contains(&ip) || seen.len() >= 5 {
+            continue;
+        }
+        seen.push(ip);
+        let who = l.user.clone().unwrap_or_default();
+        let n = l.failures;
+        let tries = if n == 1 { "1 failed attempt".to_string() } else { format!("{n} failed attempts") };
+        add("breach", "bad", format!("{ip} logged in after {tries}"), format!("A successful login{} came from an address that failed {} in the hour before it. If that wasn't you, change that account's password and check its SSH keys.", if who.is_empty() { String::new() } else { format!(" as {who}") }, if n == 1 { "once".to_string() } else { format!("{n} times") }));
     }
     if let Some(l) = ov.logins.iter().find(|l| l.source == "ssh" && l.user.as_deref() == Some("root")) {
         add("root-login", "warn", "root logged in over SSH".into(), format!("From {} ({}). Logging in as yourself and using sudo leaves a trail of who did what.", l.ip.as_deref().unwrap_or("?"), l.detail));
@@ -958,7 +989,7 @@ impl Mock {
             jails: vec![jail("sshd", &["203.0.113.47", "198.51.100.23"], 41, 600, 3600), jail("server-manager", &["192.0.2.88"], 3, 600, 3600), jail("recidive", &[], 2, 86400, 604800)],
             ignore: vec!["192.168.1.0/24".into()],
             history: (0..12)
-                .map(|i| SecEvent { t: now() - i * 3100 - 400, source: "fail2ban".into(), kind: if i % 4 == 3 { "unban" } else { "ban" }.into(), ip: Some(format!("203.0.113.{}", 40 + i)), user: None, detail: if i % 5 == 4 { "server-manager" } else { "sshd" }.into() })
+                .map(|i| SecEvent { t: now() - i * 3100 - 400, source: "fail2ban".into(), kind: if i % 4 == 3 { "unban" } else { "ban" }.into(), ip: Some(format!("203.0.113.{}", 40 + i)), user: None, detail: if i % 5 == 4 { "server-manager" } else { "sshd" }.into(), failures: 0 })
                 .collect(),
             ..Default::default()
         };
@@ -1011,6 +1042,11 @@ impl Mock {
         for (i, (ip, user, src, how)) in [("192.168.1.20", "georgi", SSH, "publickey"), ("192.168.1.20", "admin", SM, "password"), ("192.168.1.31", "georgi", SSH, "publickey"), ("203.0.113.9", "root", SSH, "password")].into_iter().enumerate() {
             let t = end - 600 - i as i64 * 7000;
             if t >= since {
+                if user == "root" {
+                    for k in 1..=4 {
+                        s.add(SSH, &Ev { t: t - k * 240, kind: Kind::Fail, ip: ip.parse().ok(), user: Some("root".into()), detail: "wrong password".into() });
+                    }
+                }
                 s.add(src, &Ev { t, kind: Kind::Success, ip: ip.parse().ok(), user: Some(user.into()), detail: how.into() });
             }
         }
@@ -1193,6 +1229,23 @@ mod tests {
     }
 
     #[test]
+    fn failures_before_each_login() {
+        let mut s = Scan::new(0, 24, 3600);
+        let a = ip("203.0.113.7");
+        let ev = |t, kind| Ev { t, kind, ip: a, user: Some("alice".into()), detail: String::new() };
+        s.add(SSH, &ev(1000, Kind::InvalidUser)); // hours before anything else
+        s.add(SM, &ev(20000, Kind::Fail));
+        s.add(SSH, &ev(20100, Kind::Probe)); // not a login attempt
+        s.add(SM, &ev(20500, Kind::Success)); // after 1 failure
+        s.add(SSH, &ev(21000, Kind::Success)); // nothing since the last login
+        s.add(SSH, &ev(30000, Kind::Success)); // the 1000 failure is far older than an hour
+        let ov = s.finish(24, &HashMap::new());
+        let by_t: HashMap<i64, u32> = ov.logins.iter().map(|l| (l.t, l.failures)).collect();
+        assert_eq!((by_t[&20500], by_t[&21000], by_t[&30000]), (1, 0, 0));
+        assert_eq!(ov.offenders[0].failures, 3, "the address list still counts the whole period");
+    }
+
+    #[test]
     fn aggregates() {
         let mut s = Scan::new(1000, 1, 300);
         let a = ip("203.0.113.5");
@@ -1210,6 +1263,7 @@ mod tests {
         assert_eq!(ov.sources[0].failures, 3);
         assert_eq!(ov.buckets[0].counts[SSH] + ov.buckets[1].counts[SSH] + ov.buckets[2].counts[SSH], 3);
         assert_eq!(ov.logins.len(), 1);
+        assert_eq!(ov.logins[0].failures, 2, "only the failures before the login");
         assert!(is_local(&"192.168.1.2".parse().unwrap()) && is_local(&"fd00::1".parse().unwrap()) && !is_local(&"203.0.113.5".parse().unwrap()));
     }
 
