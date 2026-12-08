@@ -713,6 +713,8 @@ export interface SecEvent {
   ip: string | null;
   user: string | null;
   detail: string;
+  /** On a login: failed attempts from its address in the hour before it. */
+  failures?: number;
 }
 
 export interface Offender {
