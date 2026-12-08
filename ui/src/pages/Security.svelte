@@ -596,7 +596,7 @@
   .xaxis { display: flex; justify-content: space-between; padding-top: 4px; }
 
   .block { margin-bottom: 24px; }
-  .block-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 10px; }
+  .block-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 10px; min-height: 32px; }
   .block-head p { margin: 2px 0 0; }
   h2 { margin: 0; font-size: 15px; }
   .filters { display: inline-flex; align-items: center; gap: 14px; }
