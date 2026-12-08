@@ -384,13 +384,13 @@
         <div class="panel feed">
           {#each few('logins', ov.logins) as e}
             {@const hostile = ov.offenders.find((o) => o.ip === e.ip && !o.local && o.sources.some((s) => s !== 'firewall'))}
-            <div class="ev" class:alarm={!!hostile}>
+            <div class="ev">
               <span class="faint small nowrap t" title={time(e.t * 1000)}>{ago(e.t * 1000)}</span>
               <span class="src" style:--c={COLORS[e.source]}>{LABELS[e.source] ?? e.source}</span>
               <span class="what small">
                 <span class="mono">{e.user ?? '?'}</span><span class="faint">@</span><span class="mono">{e.ip ?? 'local'}</span>{#if e.detail}<span class="faint">{` · ${e.detail === 'publickey' ? 'key' : e.detail}`}</span>{/if}
-                {#if hostile}<span class="pill bad">after {hostile.failures} failures</span>{/if}
               </span>
+              {#if hostile}<span class="pill bad k">after {hostile.failures} failures</span>{/if}
             </div>
           {:else}
             <p class="muted small pad">No logins in this period.</p>
@@ -613,11 +613,12 @@
   @media (max-width: 1100px) { .two { grid-template-columns: 1fr; } }
   .sm-select { padding: 3px 8px; font-size: 12.5px; }
   .feed { max-height: 380px; overflow: auto; }
-  .ev { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); min-width: 0; }
-  .ev:last-child { border-bottom: 0; }
-  .ev.alarm { background: color-mix(in srgb, var(--bad) 8%, transparent); }
+  /* A fixed height, so both feeds line up row for row whatever each row holds. */
+  .ev { display: flex; align-items: center; gap: 8px; height: 32px; box-sizing: border-box; padding: 0 12px; border-bottom: 1px solid var(--border); min-width: 0; line-height: 18px; }
+  .ev:last-child { border-bottom-color: transparent; }
   .ev .t { width: 62px; flex: none; }
-  .ev .k { flex: none; font-size: 11px; padding: 1px 7px; }
+  .ev .src { flex: none; line-height: 16px; }
+  .ev .k { flex: none; font-size: 11px; padding: 1px 7px; line-height: 16px; }
   .ev .k.mono { max-width: 180px; overflow: hidden; white-space: nowrap; }
   .ev .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pad { padding: 12px; margin: 0; }
