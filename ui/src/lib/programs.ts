@@ -10,8 +10,9 @@ export const used = (p: Proc) => p.pss || p.mem;
 
 // One line per owner: the service, container, VM or login session each process
 // belongs to (its cgroup), so a service's helpers, a daemon that detached itself
-// and everything inside a container add up in one place. Processes that belong
-// to none of those (init, a user's systemd) group by process tree instead, and
+// and everything inside a container add up in one place. A user's own services,
+// containers and scopes are lines of their own, never lumped under the account.
+// Processes that belong to none of those group by process tree instead, and
 // kernel threads are one line.
 export function programs(procs: Proc[]): ProcGroup[] {
   const all = new Map(procs.map((p) => [p.pid, p]));
@@ -63,7 +64,7 @@ export function programs(procs: Proc[]): ProcGroup[] {
   return out;
 }
 
-export const KIND: Record<string, string> = { service: 'Service', container: 'Container', vm: 'VM', session: 'Login', user: 'User services' };
+export const KIND: Record<string, string> = { service: 'Service', container: 'Container', vm: 'VM', session: 'Login', user: 'User manager' };
 
 /** Every line's kind, including the ones that belong to no unit. */
 export const kindOf = (g: ProcGroup) => (g.kernel ? 'kernel' : g.group_kind || 'other');
@@ -73,7 +74,7 @@ export const KINDS: [string, string, string][] = [
   ['container', 'containers', 'Containers'],
   ['vm', 'vm', 'VMs'],
   ['session', 'terminal', 'Logins'],
-  ['user', 'users', 'User services'],
+  ['user', 'users', 'User managers'],
   ['other', 'activity', 'Other'],
   ['kernel', 'cpu', 'Kernel'],
 ];

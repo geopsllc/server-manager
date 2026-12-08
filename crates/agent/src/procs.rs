@@ -149,6 +149,22 @@ pub fn user_manager(cgroup: &str) -> Option<(u32, String)> {
     (svc.strip_suffix(".service")? == uid).then(|| (uid.parse().ok(), format!("/user.slice/user-{uid}.slice/user@{uid}.service"))).and_then(|(u, p)| Some((u?, p)))
 }
 
+/// [`group_of`], then inside a user manager: programs are never lumped under the
+/// account. The user's services and rootless containers are lines of their own,
+/// and so is anything else in its own scope (tmux, systemd-run); only the
+/// manager itself (systemd --user in init.scope) is the account's line.
+pub fn program_of(cgroup: &str, containers: &HashMap<String, String>, users: &HashMap<u32, String>) -> (String, String, String) {
+    let (group, kind, unit) = group_of(cgroup, containers);
+    let Some((uid, um)) = user_manager(cgroup) else { return (group, kind, unit) };
+    if !kind.is_empty() {
+        return (group, kind, unit);
+    }
+    if cgroup == um || cgroup.starts_with(&format!("{um}/init.scope")) {
+        return (users.get(&uid).cloned().unwrap_or_else(|| uid.to_string()), "user".into(), um);
+    }
+    (String::new(), String::new(), cgroup.to_string())
+}
+
 /// Who each process is listed under. A user manager is one owner, named after
 /// the account; when a system service started something in it (uosserver.service
 /// runs `podman` as uosserver, which lives in user@1002.service), the user
@@ -157,18 +173,27 @@ pub fn user_manager(cgroup: &str) -> Option<(u32, String)> {
 /// processes, the service's (name, unit) to show.
 pub fn owners(items: &[(u32, u32, &str, &str)]) -> HashMap<u32, String> {
     let by_pid: HashMap<u32, (u32, &str, &str)> = items.iter().map(|&(p, pp, k, u)| (p, (pp, k, u))).collect();
-    let mut adopt: HashMap<&str, &str> = HashMap::new();
+    // Keyed by the user manager's own cgroup: when a system service started
+    // something in it, everything in it (its user services too) is that service's.
+    let mut adopt: HashMap<String, &str> = HashMap::new();
     for &(_, ppid, _, unit) in items {
-        if user_manager(unit).is_none() || adopt.contains_key(unit) {
+        let Some((_, um)) = user_manager(unit) else { continue };
+        if adopt.contains_key(&um) {
             continue;
         }
         if let Some(&(_, kind, parent_unit)) = by_pid.get(&ppid) {
             if kind == "service" && !parent_unit.starts_with("/user.slice/") {
-                adopt.insert(unit, parent_unit);
+                adopt.insert(um, parent_unit);
             }
         }
     }
-    items.iter().map(|&(p, _, _, u)| (p, adopt.get(u).copied().unwrap_or(u).to_string())).collect()
+    items
+        .iter()
+        .map(|&(p, _, _, u)| {
+            let owner = user_manager(u).and_then(|(_, um)| adopt.get(&um).copied()).unwrap_or(u);
+            (p, owner.to_string())
+        })
+        .collect()
 }
 
 /// Apply [`owners`]: merged processes take the adopting service's name and kind.
@@ -360,13 +385,7 @@ async fn sample(st: &State, docker: &crate::docker::Engine) -> ProcOverview {
                 _ => 0.0,
             };
             next.insert(r.pid, (r.started, r.ticks, r.read, r.write));
-            let (mut group, mut group_kind, mut unit) = group_of(&r.cgroup, &names);
-            // Inside a user manager (outside any login session) the account owns it all.
-            if let Some((uid, um)) = user_manager(&r.cgroup) {
-                group = users.get(&uid).cloned().unwrap_or_else(|| uid.to_string());
-                group_kind = "user".into();
-                unit = um;
-            }
+            let (group, group_kind, unit) = program_of(&r.cgroup, &names, &users);
             let kernel = r.pid == 2 || r.ppid == 2;
             Proc {
                 pid: r.pid,
@@ -893,10 +912,10 @@ pub fn signal_units(st: &State, units: &[String], sig: ProcSignal) -> Result<Str
     for unit in units {
         let ok = unit.starts_with('/') && !unit.contains("..") && !unit.contains("//") && {
             let (_, kind, u) = group_of(unit, &HashMap::new());
-            (!kind.is_empty() && u == *unit) || user_manager(unit).is_some_and(|(_, p)| p == *unit)
+            (!kind.is_empty() && u == *unit) || user_manager(unit).is_some_and(|(_, p)| p == *unit || (unit.ends_with(".scope") && unit.starts_with(&format!("{p}/"))))
         };
         if !ok {
-            bail!("{unit} isn't a service, container, VM, session or user manager");
+            bail!("{unit} isn't a service, container, VM, session, user manager or one of its scopes");
         }
     }
     if let Some(m) = &st.mock {
@@ -1040,6 +1059,25 @@ mod tests {
     }
 
     #[test]
+    fn user_manager_programs_are_their_own_lines() {
+        let users: HashMap<u32, String> = [(1000, "ice".to_string())].into();
+        let pg = |c: &str| program_of(c, &HashMap::new(), &users);
+        let um = "/user.slice/user-1000.slice/user@1000.service";
+        let relay = format!("{um}/app.slice/myapp-worker.service");
+        assert_eq!(pg(&relay), ("myapp-worker".into(), "service".into(), relay.clone()));
+        let dbus = format!("{um}/session.slice/dbus.service");
+        assert_eq!(pg(&dbus).1, "service");
+        assert_eq!(pg(&format!("{um}/init.scope")), ("ice".into(), "user".into(), um.to_string()));
+        let tmux = format!("{um}/app.slice/tmux-spawn-6f1e.scope");
+        assert_eq!(pg(&tmux), (String::new(), String::new(), tmux.clone()));
+        let pod = format!("{um}/user.slice/libpod-e0e7.scope");
+        assert_eq!(pg(&format!("{pod}/container")).1, "container");
+        // Outside user managers nothing changes.
+        assert_eq!(pg("/system.slice/smbd.service").1, "service");
+        assert_eq!(pg("/user.slice/user-1000.slice/session-4.scope").1, "session");
+    }
+
+    #[test]
     fn owners_merge_user_manager_into_its_service() {
         let um = "/user.slice/user-1002.slice/user@1002.service";
         assert_eq!(user_manager(&format!("{um}/user.slice/libpod-e0e7.scope/system.slice/unifi.service")), Some((1002, um.to_string())));
@@ -1055,6 +1093,10 @@ mod tests {
             (2101, 1, "user", "/user.slice/user-1000.slice/user@1000.service"),
         ];
         let o = owners(&items);
+        // Its own scopes and services go with it too.
+        let scope = format!("{um}/user.slice/podman-pause-1.scope");
+        let o2 = owners(&[(1434, 1, "service", svc), (2327, 1434, "user", um), (2400, 2061, "", scope.as_str())]);
+        assert_eq!(o2[&2400], svc);
         assert_eq!(o[&2061], svc);
         assert_eq!(o[&4337], svc);
         assert_eq!(o[&2328], svc);
