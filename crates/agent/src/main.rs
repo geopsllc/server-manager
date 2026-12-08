@@ -13,12 +13,14 @@ mod exports;
 mod fail2ban;
 mod files;
 mod fstab;
+mod iceroot;
 mod incus;
 mod journal;
 mod mdstat;
 mod mock;
 mod mock_docker;
 mod mock_files;
+mod mock_iceroot;
 mod mock_incus;
 mod mock_procs;
 mod mounts;
@@ -87,6 +89,7 @@ pub struct Agent {
     users: users::State,
     incus: &'static incus::State,
     procs: procs::State,
+    iceroot: &'static iceroot::State,
     files: &'static files::State,
     security: security::State,
     fail2ban: &'static fail2ban::State,
@@ -160,6 +163,7 @@ async fn main() -> Result<()> {
         users: users::State::new(args.mock),
         incus: Box::leak(Box::new(incus::State::new(args.mock, state_dir))),
         procs: procs::State::new(args.mock),
+        iceroot: Box::leak(Box::new(iceroot::State::new(args.mock))),
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
         security: security::State::new(),
         fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
@@ -359,6 +363,21 @@ async fn host_shell(agent: &Agent, session: &str, cols: u16, rows: u16) -> Resul
     }
     info!(user = %s.username, "host terminal opened");
     pty::spawn(pty::login_command(&s.username, agent.mock), cols.clamp(10, 500), rows.clamp(5, 300)).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))
+}
+
+/// The bundled node tool, as the node's account, in a PTY (IceRoot page).
+async fn ice_run(agent: &Agent, session: &str, user: &str, network: &str, args: &[String], cols: u16, rows: u16) -> Result<(pty::Pty, pty::Io), Response> {
+    let s = agent.sessions.check(session, Need::Elevated)?;
+    iceroot::check_args(args).map_err(|e| err(ErrorCode::Invalid, format!("{e:#}")))?;
+    let a = if agent.mock {
+        iceroot::Account::mock(user)
+    } else {
+        let a = iceroot::account(user).map_err(|e| err(ErrorCode::Invalid, format!("{e:#}")))?;
+        iceroot::prepare(&a, network).await.map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
+        a
+    };
+    info!(user = %s.username, node = %a.name, %network, cmd = %args.join(" "), "node tool");
+    pty::spawn(iceroot::command(&a, network, args, agent.mock), cols.clamp(10, 500), rows.clamp(5, 300)).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))
 }
 
 /// Pump the host shell. The PTY itself is served by its own threads (see pty.rs);
@@ -571,6 +590,20 @@ async fn serve(agent: Arc<Agent>, stream: UnixStream) -> Result<()> {
                 Ok((pty, io)) => {
                     framing::send(&mut conn, &Response::Ok).await?;
                     return host_terminal(conn, pty, io).await;
+                }
+                Err(resp) => {
+                    framing::send(&mut conn, &resp).await?;
+                    continue;
+                }
+            }
+        }
+        if let Request::IceRun { session, user, network, args, cols, rows } = &req {
+            match ice_run(&agent, session, user, network, args, *cols, *rows).await {
+                Ok((pty, io)) => {
+                    framing::send(&mut conn, &Response::Ok).await?;
+                    let r = host_terminal(conn, pty, io).await;
+                    iceroot::invalidate(agent.iceroot, user, network);
+                    return r;
                 }
                 Err(resp) => {
                     framing::send(&mut conn, &resp).await?;
@@ -1588,6 +1621,16 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             })
         }
         Request::FsRead { .. } | Request::FsWrite { .. } | Request::FsZip { .. } => Ok(err(ErrorCode::Invalid, "file streams need their own connection")),
+        Request::IceOverview { session } => {
+            require!(agent, &session, Need::Admin);
+            Ok(Response::IceOverview(iceroot::overview(agent.iceroot, agent.software).await))
+        }
+        Request::IceInstallTools { session } => {
+            let s = require!(agent, &session, Need::Admin);
+            info!(user = %s.username, "install node tools");
+            Ok(done(iceroot::install_tools(agent.software).await))
+        }
+        Request::IceRun { .. } => Ok(err(ErrorCode::Invalid, "terminals need their own connection")),
         Request::Processes { session } => {
             require!(agent, &session, Need::Admin);
             Ok(Response::Processes(procs::overview(&agent.procs, agent.docker).await))

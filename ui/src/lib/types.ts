@@ -837,3 +837,89 @@ export interface WgClientConfig {
   config: string;
   qr_svg: string;
 }
+
+export interface IceUnit {
+  role: string;
+  unit: string;
+  active: string;
+  sub: string;
+  since: number;
+  restarts: number;
+  enabled: string;
+}
+
+export interface IceChain {
+  height: number;
+  target: number;
+  stage: string;
+  synced: boolean;
+  finalized: number;
+  round: number;
+  seats: number;
+  chain_id: number;
+  genesis_ok: boolean;
+  block_time: number;
+  software_version: string;
+  protocol_version: number;
+}
+
+export interface IceValidator {
+  name: string;
+  status: string;
+  rank: number;
+  seated: boolean;
+  eligible: boolean | null;
+  jailed: string | null;
+  vote_weight: string;
+  voters: number;
+  registration_height: number;
+  consensus_key: string;
+  key_match: boolean | null;
+  produced_30d: number | null;
+  missed_30d: number | null;
+  reliability_note: string;
+}
+
+export interface IceDoctor {
+  at: number;
+  code: number;
+  summary: string;
+  lines: string[];
+}
+
+export interface IceNode {
+  user: string;
+  network: string;
+  role: string;
+  address: string;
+  binary: boolean;
+  version: string;
+  linger: boolean;
+  node_key: boolean;
+  consensus_key: boolean;
+  forger_config: boolean;
+  signing_record: string;
+  units: IceUnit[];
+  chain: IceChain | null;
+  chain_error: string;
+  peers_in: number;
+  peers_out: number;
+  cpu: number;
+  mem: number;
+  data_size: number | null;
+  disk_free: number;
+  disk_total: number;
+  validator: IceValidator | null;
+  validator_error: string;
+  doctor: IceDoctor | null;
+  forger_relays: string[];
+}
+
+export interface IceOverview {
+  networks: string[];
+  accounts: string[];
+  missing_tools: string[];
+  nodes: IceNode[];
+  job: SoftwareJob | null;
+  tool_version: string;
+}

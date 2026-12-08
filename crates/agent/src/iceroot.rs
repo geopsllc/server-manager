@@ -1,0 +1,847 @@
+//! Heartwood (IceRoot) nodes: live status of every node on this host, and the
+//! bundled node tool (`iceroot-node.sh`), run as the node's own account in a
+//! PTY so its prompts (passphrases, confirmations) work as on the command line.
+//!
+//! Status comes from the host itself: the node's local API (sync, finality,
+//! validator ranking), the account's systemd (unit state), the units' cgroups
+//! (CPU, memory), established P2P connections and `heartwood doctor`. Only the
+//! validator's produced/missed counts come from the public indexer. Slow parts
+//! (doctor, data size, indexer) refresh in the background; a status request
+//! never waits on them.
+
+use std::collections::{HashMap, HashSet};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use proto::{IceChain, IceDoctor, IceNode, IceOverview, IceUnit, IceValidator};
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+use crate::software;
+
+/// The node tool, bundled with the agent.
+pub const TOOL: &str = include_str!("iceroot-node.sh");
+const TOOL_DIR: &str = "/run/server-manager";
+const TOOL_PATH: &str = "/run/server-manager/iceroot-node";
+/// Commands the tool needs (command, apt package).
+const NEEDS: &[(&str, &str)] = &[("curl", "curl"), ("tar", "tar"), ("sha256sum", "coreutils"), ("jq", "jq"), ("gpg", "gnupg")];
+/// The tool's commands the pane may run.
+const COMMANDS: &[&str] = &[
+    "check",
+    "install-relay",
+    "install-forger-host",
+    "node-id",
+    "allow-forger",
+    "consensus-key",
+    "keys",
+    "configure-forger",
+    "forger-first-start",
+    "forger-enable",
+    "status",
+    "logs",
+    "log-level",
+    "start",
+    "stop",
+    "restart",
+    "upgrade",
+    "backup",
+    "fix-perms",
+    "doctor",
+];
+const ROLES: &[&str] = &["relay", "forger", "forger-first"];
+const DOCTOR_EVERY: Duration = Duration::from_secs(600);
+const SIZE_EVERY: Duration = Duration::from_secs(600);
+const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
+const RELIABILITY_EVERY: Duration = Duration::from_secs(300);
+
+struct Net {
+    name: &'static str,
+    api_port: u16,
+    p2p_port: u16,
+    chain_id: u64,
+    genesis: &'static str,
+    public_api: &'static str,
+    indexer: &'static str,
+}
+
+const NETS: &[Net] = &[Net {
+    name: "testnet",
+    api_port: 17669,
+    p2p_port: 17668,
+    chain_id: 17668,
+    genesis: "355df584875be7a1f2d5c581afc3e6cb161e70fc9ea114922336139c16a9f454",
+    public_api: "https://api-testnet.iceroot.com/api",
+    indexer: "https://api-testnet.iceroot.com/indexer/api",
+}];
+
+fn net(name: &str) -> Option<&'static Net> {
+    NETS.iter().find(|n| n.name == name)
+}
+
+#[derive(Default)]
+struct Slow {
+    version: Option<(SystemTime, String)>,
+    size: Option<(Instant, u64)>,
+    doctor: Option<(Instant, IceDoctor)>,
+    validator: Option<(Instant, Option<IceValidator>, String)>,
+    reliability: Option<(Instant, String, Option<u64>, Option<u64>, String)>,
+}
+
+pub struct State {
+    mock: bool,
+    cpu: Mutex<HashMap<String, (Instant, u64)>>,
+    slow: Mutex<HashMap<String, Slow>>,
+    busy: Mutex<HashSet<String>>,
+}
+
+impl State {
+    pub fn new(mock: bool) -> Self {
+        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+    shell: String,
+}
+
+impl Account {
+    /// For the preview, which runs no real tool.
+    pub fn mock(name: &str) -> Self {
+        Account { name: name.into(), uid: 1000, gid: 1000, home: "/".into(), shell: "/bin/bash".into() }
+    }
+}
+
+fn accounts() -> Vec<Account> {
+    std::fs::read_to_string("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            if f.len() < 7 {
+                return None;
+            }
+            Some(Account { name: f[0].into(), uid: f[2].parse().ok()?, gid: f[3].parse().ok()?, home: PathBuf::from(f[5]), shell: f[6].into() })
+        })
+        .collect()
+}
+
+/// Regular accounts with a login shell: where a node can live.
+fn candidates() -> Vec<Account> {
+    accounts()
+        .into_iter()
+        .filter(|a| (1000..60000).contains(&a.uid) && !a.shell.ends_with("nologin") && !a.shell.ends_with("false") && a.home.starts_with("/"))
+        .collect()
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn conf_dir(a: &Account, net: &str) -> PathBuf {
+    a.home.join(".config/heartwood").join(net)
+}
+fn data_dir(a: &Account, net: &str) -> PathBuf {
+    a.home.join(".local/share/heartwood").join(net)
+}
+fn binary(a: &Account) -> PathBuf {
+    a.home.join(".local/bin/heartwood")
+}
+fn state_file(a: &Account, net: &str) -> PathBuf {
+    a.home.join(".config/iceroot-node").join(format!("{net}.env"))
+}
+fn unit_name(net: &str, role: &str) -> String {
+    format!("heartwood-{net}-{role}.service")
+}
+
+/// Where the accounts' nodes are: a Heartwood config or the tool's state for that network.
+fn nodes_here() -> Vec<(Account, &'static Net)> {
+    let mut out = vec![];
+    for a in candidates() {
+        for n in NETS {
+            if conf_dir(&a, n.name).is_dir() || state_file(&a, n.name).is_file() {
+                out.push((a.clone(), n));
+            }
+        }
+    }
+    out
+}
+
+fn state_get(text: &str, key: &str) -> String {
+    text.lines().rev().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string()
+}
+
+fn runuser() -> &'static str {
+    if Path::new("/usr/sbin/runuser").exists() { "/usr/sbin/runuser" } else { "/sbin/runuser" }
+}
+
+/// The account's environment: its own systemd and bus, ~/.local/bin first.
+fn user_env(a: &Account, net: &str) -> Vec<String> {
+    let run = format!("/run/user/{}", a.uid);
+    let home = a.home.display().to_string();
+    vec![
+        format!("HOME={home}"),
+        format!("USER={}", a.name),
+        format!("LOGNAME={}", a.name),
+        "SHELL=/bin/bash".into(),
+        format!("PATH={home}/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        "LANG=C.UTF-8".into(),
+        format!("XDG_RUNTIME_DIR={run}"),
+        format!("DBUS_SESSION_BUS_ADDRESS=unix:path={run}/bus"),
+        format!("ICEROOT_NETWORK={net}"),
+    ]
+}
+
+/// A program run as the account (never as root), with its environment.
+fn as_user(a: &Account, net: &str, prog: &str, args: &[&str]) -> std::process::Command {
+    let mut c = std::process::Command::new(runuser());
+    c.args(["-u", &a.name, "--", "/usr/bin/env", "-i"]).args(user_env(a, net)).arg(prog).args(args).current_dir(&a.home).env_clear();
+    c
+}
+
+async fn output(c: std::process::Command, timeout: Duration) -> Result<std::process::Output> {
+    let mut c = Command::from(c);
+    c.kill_on_drop(true).stdin(std::process::Stdio::null());
+    Ok(tokio::time::timeout(timeout, c.output()).await.context("timed out")??)
+}
+
+// ---------- overview ----------
+
+pub async fn overview(st: &'static State, sw: &'static software::State) -> IceOverview {
+    let job = software::job(sw).filter(|j| j.title.contains("node tools"));
+    if st.mock {
+        return crate::mock_iceroot::overview(job);
+    }
+    let mut o = IceOverview {
+        networks: NETS.iter().map(|n| n.name.to_string()).collect(),
+        accounts: candidates().into_iter().map(|a| a.name).collect(),
+        missing_tools: missing_tools(),
+        job,
+        tool_version: tool_version(),
+        ..Default::default()
+    };
+    for (a, n) in nodes_here() {
+        o.nodes.push(node(st, &a, n).await);
+    }
+    o
+}
+
+fn tool_version() -> String {
+    TOOL.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).unwrap_or("").trim().to_string()
+}
+
+fn missing_tools() -> Vec<String> {
+    let path = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+    NEEDS.iter().filter(|(c, _)| !path.iter().any(|d| Path::new(d).join(c).exists())).map(|(c, _)| c.to_string()).collect()
+}
+
+async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
+    let key = format!("{}/{}", a.name, n.name);
+    let conf = conf_dir(a, n.name);
+    let state = std::fs::read_to_string(state_file(a, n.name)).unwrap_or_default();
+    let mut nd = IceNode {
+        user: a.name.clone(),
+        network: n.name.into(),
+        role: state_get(&state, "ROLE"),
+        address: state_get(&state, "VALIDATOR_ADDRESS"),
+        binary: binary(a).exists(),
+        linger: Path::new("/var/lib/systemd/linger").join(&a.name).exists(),
+        node_key: conf.join("node-key.json").exists(),
+        consensus_key: std::fs::read_dir(&conf).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("consensus")),
+        forger_config: conf.join("validators.json").exists(),
+        signing_record: signing_record(&data_dir(a, n.name)),
+        forger_relays: forger_relays(&conf),
+        ..Default::default()
+    };
+    nd.version = version(st, &key, a, n).await;
+    nd.units = units(a, n).await;
+    let (cpu, mem) = usage(st, &key, a, &nd.units);
+    (nd.cpu, nd.mem) = (cpu, mem);
+    let (pi, po) = peers(n.p2p_port);
+    (nd.peers_in, nd.peers_out) = (pi, po);
+    let data = data_dir(a, n.name);
+    let (total, free) = space(if data.exists() { &data } else { &a.home });
+    (nd.disk_total, nd.disk_free) = (total, free);
+    let local = format!("http://127.0.0.1:{}/api", n.api_port);
+    match chain(&local, n).await {
+        Ok(c) => nd.chain = Some(c),
+        Err(e) => nd.chain_error = if nd.node_key { format!("{e:#}") } else { String::new() },
+    }
+    // Validator facts: the local relay when it answers, else the public one (forger-only host).
+    if !nd.address.is_empty() {
+        let base = if nd.chain.is_some() { local } else { n.public_api.to_string() };
+        let fresh = st.slow.lock().unwrap().get(&key).and_then(|s| s.validator.clone()).filter(|v| v.0.elapsed() < VALIDATOR_EVERY);
+        let (v, e) = match fresh {
+            Some((_, v, e)) => (v, e),
+            None => {
+                let r = validator(&base, n, &nd.address, &conf).await;
+                let (v, e) = match r {
+                    Ok(v) => (v, String::new()),
+                    Err(e) => (None, format!("{e:#}")),
+                };
+                st.slow.lock().unwrap().entry(key.clone()).or_default().validator = Some((Instant::now(), v.clone(), e.clone()));
+                (v, e)
+            }
+        };
+        nd.validator = v;
+        nd.validator_error = e;
+        if let Some(v) = nd.validator.as_mut() {
+            let rel = st.slow.lock().unwrap().get(&key).and_then(|s| s.reliability.clone());
+            if let Some((_, name, p, m, note)) = rel.as_ref().filter(|r| r.1 == v.name) {
+                let _ = name;
+                (v.produced_30d, v.missed_30d, v.reliability_note) = (*p, *m, note.clone());
+            }
+            if rel.as_ref().is_none_or(|r| r.0.elapsed() > RELIABILITY_EVERY || r.1 != v.name) {
+                spawn_once(st, format!("{key}/rel"), {
+                    let (name, key) = (v.name.clone(), key.clone());
+                    async move {
+                        let (p, m, note) = reliability(n, &name).await;
+                        st.slow.lock().unwrap().entry(key).or_default().reliability = Some((Instant::now(), name, p, m, note));
+                    }
+                });
+            }
+        }
+    }
+    // Slow parts, refreshed in the background.
+    {
+        let slow = st.slow.lock().unwrap();
+        let s = slow.get(&key);
+        nd.doctor = s.and_then(|s| s.doctor.as_ref()).map(|d| d.1.clone());
+        nd.data_size = s.and_then(|s| s.size).map(|s| s.1);
+    }
+    let stale_doctor = st.slow.lock().unwrap().get(&key).and_then(|s| s.doctor.as_ref().map(|d| d.0.elapsed())).is_none_or(|e| e > DOCTOR_EVERY);
+    if nd.binary && stale_doctor {
+        let (a2, key2) = (a.clone(), key.clone());
+        spawn_once(st, format!("{key}/doctor"), async move {
+            if let Some(d) = doctor(&a2, n).await {
+                st.slow.lock().unwrap().entry(key2).or_default().doctor = Some((Instant::now(), d));
+            }
+        });
+    }
+    let stale_size = st.slow.lock().unwrap().get(&key).and_then(|s| s.size.map(|s| s.0.elapsed())).is_none_or(|e| e > SIZE_EVERY);
+    if stale_size && data.exists() {
+        let key2 = key.clone();
+        spawn_once(st, format!("{key}/size"), async move {
+            let size = tokio::task::spawn_blocking(move || dir_size(&data)).await.unwrap_or(0);
+            st.slow.lock().unwrap().entry(key2).or_default().size = Some((Instant::now(), size));
+        });
+    }
+    nd
+}
+
+/// Run `f` in the background unless the same job is already running.
+fn spawn_once(st: &'static State, id: String, f: impl std::future::Future<Output = ()> + Send + 'static) {
+    if !st.busy.lock().unwrap().insert(id.clone()) {
+        return;
+    }
+    tokio::spawn(async move {
+        f.await;
+        st.busy.lock().unwrap().remove(&id);
+    });
+}
+
+/// After the tool ran something: read the slow parts again on the next look.
+pub fn invalidate(st: &State, user: &str, network: &str) {
+    if let Some(s) = st.slow.lock().unwrap().get_mut(&format!("{user}/{network}")) {
+        s.doctor = None;
+        s.validator = None;
+        s.version = None;
+    }
+}
+
+async fn version(st: &State, key: &str, a: &Account, n: &Net) -> String {
+    let bin = binary(a);
+    let Ok(mtime) = std::fs::metadata(&bin).and_then(|m| m.modified()) else { return String::new() };
+    if let Some((t, v)) = st.slow.lock().unwrap().get(key).and_then(|s| s.version.clone()) {
+        if t == mtime {
+            return v;
+        }
+    }
+    let v = match output(as_user(a, n.name, &bin.display().to_string(), &["version"]), Duration::from_secs(10)).await {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().lines().last().unwrap_or("").to_string(),
+        _ => String::new(),
+    };
+    st.slow.lock().unwrap().entry(key.to_string()).or_default().version = Some((mtime, v.clone()));
+    v
+}
+
+/// The node's units in the account's systemd (nothing when its manager isn't running).
+async fn units(a: &Account, n: &Net) -> Vec<IceUnit> {
+    if !Path::new(&format!("/run/user/{}/systemd/private", a.uid)).exists() {
+        return vec![];
+    }
+    let names: Vec<String> = ROLES.iter().map(|r| unit_name(n.name, r)).collect();
+    let mut c = std::process::Command::new("systemctl");
+    c.args(["--user", "-M", &format!("{}@", a.name), "show", "-p", "Id,LoadState,ActiveState,SubState,StateChangeTimestampMonotonic,NRestarts,UnitFileState"]).args(&names);
+    let Ok(o) = output(c, Duration::from_secs(5)).await else { return vec![] };
+    let text = String::from_utf8_lossy(&o.stdout);
+    let up = uptime_us();
+    let mut out = vec![];
+    for block in text.split("\n\n") {
+        let get = |k: &str| block.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+        let id = get("Id");
+        let Some(role) = ROLES.iter().find(|r| unit_name(n.name, r) == id) else { continue };
+        // A transient or removed unit that isn't loaded, or one never installed.
+        if get("LoadState") == "not-found" && get("ActiveState") == "inactive" {
+            continue;
+        }
+        let mono: u64 = get("StateChangeTimestampMonotonic").parse().unwrap_or(0);
+        let since = if mono > 0 && up > mono { now() - ((up - mono) / 1_000_000) as i64 } else { 0 };
+        out.push(IceUnit {
+            role: role.to_string(),
+            unit: id,
+            active: get("ActiveState"),
+            sub: get("SubState"),
+            since,
+            restarts: get("NRestarts").parse().unwrap_or(0),
+            enabled: get("UnitFileState"),
+        });
+    }
+    out
+}
+
+fn uptime_us() -> u64 {
+    std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| (s * 1e6) as u64).unwrap_or(0)
+}
+
+/// CPU (% of the whole server, since the last look) and memory of the node's units.
+fn usage(st: &State, key: &str, a: &Account, units: &[IceUnit]) -> (f32, u64) {
+    let base = PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{0}.slice/user@{0}.service/app.slice", a.uid));
+    let (mut cpu_us, mut mem) = (0u64, 0u64);
+    for u in units.iter().filter(|u| u.active == "active") {
+        let d = base.join(&u.unit);
+        mem += std::fs::read_to_string(d.join("memory.current")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        cpu_us += std::fs::read_to_string(d.join("cpu.stat")).ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse().ok())).unwrap_or(0);
+    }
+    let now = Instant::now();
+    let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+    let mut prev = st.cpu.lock().unwrap();
+    let pct = match prev.get(key) {
+        Some(&(t, u)) if cpu_us >= u && now > t => ((cpu_us - u) as f64 / now.duration_since(t).as_micros() as f64 / ncpu * 100.0) as f32,
+        _ => 0.0,
+    };
+    prev.insert(key.to_string(), (now, cpu_us));
+    ((pct * 10.0).round() / 10.0, mem)
+}
+
+/// Established P2P connections from other hosts: (inbound, outbound).
+fn peers(port: u16) -> (u32, u32) {
+    let mut seen = HashSet::new();
+    let (mut i, mut o) = (0, 0);
+    for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for (local, remote) in parse_tcp(&std::fs::read_to_string(f).unwrap_or_default()) {
+            if loopback(&remote.0) || !seen.insert((local.clone(), remote.clone())) {
+                continue;
+            }
+            if local.1 == port {
+                i += 1;
+            } else if remote.1 == port {
+                o += 1;
+            }
+        }
+    }
+    (i, o)
+}
+
+/// ESTABLISHED sockets in /proc/net/tcp{,6}: ((local addr hex, port), (remote addr hex, port)).
+fn parse_tcp(text: &str) -> Vec<((String, u16), (String, u16))> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 4 || f[3] != "01" {
+                return None;
+            }
+            let ep = |s: &str| -> Option<(String, u16)> {
+                let (a, p) = s.split_once(':')?;
+                Some((a.to_string(), u16::from_str_radix(p, 16).ok()?))
+            };
+            Some((ep(f[1])?, ep(f[2])?))
+        })
+        .collect()
+}
+
+/// 127.x, ::1 and ::ffff:127.x in /proc/net's little-endian hex.
+fn loopback(hex: &str) -> bool {
+    match hex.len() {
+        8 => hex.ends_with("7F"),
+        32 => hex == "00000000000000000000000001000000" || (hex.starts_with("0000000000000000FFFF0000") && hex.ends_with("7F")),
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn space(p: &Path) -> (u64, u64) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return (0, 0) };
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return (0, 0);
+    }
+    (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn space(_: &Path) -> (u64, u64) {
+    (0, 0)
+}
+
+fn dir_size(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mut total = 0;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if m.is_dir() {
+                stack.push(e.path());
+            } else {
+                total += m.blocks() * 512;
+            }
+        }
+    }
+    total
+}
+
+/// none | present | signed, like the tool's `status`.
+fn signing_record(data: &Path) -> String {
+    let mut state = "none";
+    for sub in ["signing-record-by-validator", "signing-record-by-key"] {
+        for e in std::fs::read_dir(data.join("forger").join(sub)).into_iter().flatten().flatten() {
+            if !e.file_name().to_string_lossy().ends_with(".json") {
+                continue;
+            }
+            state = "present";
+            let v: Value = std::fs::read_to_string(e.path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+            let h = ["height", "maxHeightPreviouslyForged", "maxHeightPrevoted"].iter().filter_map(|k| v[*k].as_u64()).max().unwrap_or(0);
+            if h > 0 {
+                return "signed".into();
+            }
+        }
+    }
+    state.into()
+}
+
+fn forger_relays(conf: &Path) -> Vec<String> {
+    let v: Value = std::fs::read_to_string(conf.join("app.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    v["forger"]["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["package"] == "heartwood-forger")
+        .flat_map(|p| p["options"]["relays"].as_array().cloned().unwrap_or_default())
+        .filter_map(|r| Some(format!("{}:{}", r["address"].as_str().or(r["ip"].as_str())?, r["port"].as_u64().unwrap_or(0))))
+        .collect()
+}
+
+// ---------- node API ----------
+
+async fn post(url: &str, n: &Net, body: Value) -> Result<Value> {
+    let mut b = json!({"network_identifier": {"blockchain": "iceroot", "network": n.name}});
+    if let (Some(o), Some(extra)) = (b.as_object_mut(), body.as_object()) {
+        o.extend(extra.clone());
+    }
+    let mut c = std::process::Command::new("/usr/bin/curl");
+    c.args(["-sS", "--max-time", "4", "-X", "POST", "-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}", url]);
+    let mut c = Command::from(c);
+    c.kill_on_drop(true).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().context("running curl")?;
+    if let Some(mut i) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        i.write_all(b.to_string().as_bytes()).await?;
+    }
+    let o = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output()).await.context("timed out")??;
+    if !o.status.success() {
+        let e = String::from_utf8_lossy(&o.stderr);
+        bail!("{}", e.trim().trim_start_matches("curl: ").split(") ").last().unwrap_or("no answer"));
+    }
+    let text = String::from_utf8_lossy(&o.stdout);
+    let (body, code) = text.rsplit_once('\n').unwrap_or((&text, ""));
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    if code != "200" {
+        bail!("{}", v["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("HTTP {code}")));
+    }
+    Ok(v)
+}
+
+async fn chain(base: &str, n: &Net) -> Result<IceChain> {
+    let v = post(&format!("{base}/network/status"), n, json!({})).await.context("the node API doesn't answer")?;
+    Ok(parse_chain(&v, n))
+}
+
+fn parse_chain(v: &Value, n: &Net) -> IceChain {
+    let m = &v["metadata"];
+    let ss = &v["sync_status"];
+    IceChain {
+        height: v["current_block_identifier"]["index"].as_u64().or(ss["current_index"].as_u64()).unwrap_or(0),
+        target: ss["target_index"].as_u64().unwrap_or(0),
+        stage: ss["stage"].as_str().unwrap_or("").into(),
+        synced: ss["synced"].as_bool().unwrap_or(false),
+        finalized: m["finalized_height"].as_u64().unwrap_or(0),
+        round: m["round"].as_u64().unwrap_or(0),
+        seats: m["seats"].as_u64().unwrap_or(0) as u32,
+        chain_id: m["chain_id"].as_u64().unwrap_or(0),
+        genesis_ok: v["genesis_block_identifier"]["hash"] == n.genesis && m["chain_id"].as_u64() == Some(n.chain_id),
+        block_time: v["current_block_timestamp"].as_i64().unwrap_or(0) / 1000,
+        software_version: m["software_version"].as_str().unwrap_or("").into(),
+        protocol_version: m["protocol_version"].as_u64().unwrap_or(0) as u32,
+    }
+}
+
+async fn validator(base: &str, n: &Net, address: &str, conf: &Path) -> Result<Option<IceValidator>> {
+    let acct = post(&format!("{base}/account/details"), n, json!({"account_identifier": {"address": address}})).await?;
+    let Some(name) = acct["validator"]["name"].as_str().filter(|s| !s.is_empty()) else { return Ok(None) };
+    let v = post(&format!("{base}/validator"), n, json!({"validator_identifier": {"name": name}})).await?;
+    let fin = post(&format!("{base}/finality/validator"), n, json!({"validator_identifier": {"name": name}})).await.unwrap_or_default();
+    let mut out = parse_validator(&v["validator"], &fin);
+    if !out.consensus_key.is_empty() {
+        let cfg = std::fs::read_to_string(conf.join("validators.json")).unwrap_or_default();
+        out.key_match = (!cfg.is_empty() && cfg.contains(&out.consensus_key)).then_some(true);
+    }
+    Ok(Some(out))
+}
+
+fn parse_validator(v: &Value, fin: &Value) -> IceValidator {
+    let r = &v["ranking"];
+    IceValidator {
+        name: v["name"].as_str().unwrap_or("").into(),
+        status: v["status"].as_str().unwrap_or("").into(),
+        rank: r["rank"].as_u64().unwrap_or(0) as u32,
+        seated: fin["seated"].as_bool().or(r["seated"].as_bool()).unwrap_or(false),
+        eligible: fin["eligible"].as_bool(),
+        jailed: fin.get("jailed").filter(|j| !j.is_null()).map(|j| j.as_str().map(str::to_string).unwrap_or_else(|| j.to_string())),
+        vote_weight: v["ranking"]["vote_weight"].as_str().unwrap_or("0").into(),
+        voters: r["voters"].as_u64().unwrap_or(0) as u32,
+        registration_height: v["registration_height"].as_u64().unwrap_or(0),
+        consensus_key: v["keys"]["consensus"]["key_id"].as_str().unwrap_or("").into(),
+        ..Default::default()
+    }
+}
+
+async fn reliability(n: &Net, name: &str) -> (Option<u64>, Option<u64>, String) {
+    let Ok(v) = post(&format!("{}/validator/reliability", n.indexer), n, json!({"validator_identifier": {"name": name}})).await else {
+        return (None, None, "the indexer doesn't answer".into());
+    };
+    let w = v["windows"].as_array().and_then(|w| w.iter().find(|w| w["days"] == 30)).cloned().unwrap_or_default();
+    let note = w["reason"].as_str().unwrap_or("").replace('_', " ");
+    (w["produced"].as_u64(), w["missed"].as_u64(), note)
+}
+
+async fn doctor(a: &Account, n: &Net) -> Option<IceDoctor> {
+    let bin = binary(a).display().to_string();
+    let o = output(as_user(a, n.name, &bin, &["doctor", "--network", n.name]), Duration::from_secs(120)).await.ok()?;
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    Some(parse_doctor(&text, o.status.code().unwrap_or(2)))
+}
+
+fn parse_doctor(text: &str, code: i32) -> IceDoctor {
+    let clean = strip_ansi(text);
+    IceDoctor {
+        at: now(),
+        code,
+        summary: clean.lines().find_map(|l| l.trim().strip_prefix("Summary:")).unwrap_or("").trim().to_string(),
+        lines: clean.lines().map(str::trim).filter(|l| l.starts_with("FAIL") || l.starts_with("WARN")).take(30).map(str::to_string).collect(),
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\x1b' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                for d in it.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+// ---------- running the tool ----------
+
+/// Checks a command line for the tool: a known command, plain arguments.
+pub fn check_args(args: &[String]) -> Result<()> {
+    let Some(cmd) = args.first() else { bail!("no command") };
+    if !COMMANDS.contains(&cmd.as_str()) {
+        bail!("unknown command {cmd}");
+    }
+    if args.len() > 16 {
+        bail!("too many arguments");
+    }
+    for a in args {
+        let ok = (1..=256).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:,/@=+-".contains(&b));
+        if !ok {
+            bail!("argument {a:?} has characters the node tool doesn't take");
+        }
+    }
+    Ok(())
+}
+
+/// The account a command may run as: one with a node here, or (to install) any
+/// regular account with a login shell.
+pub fn account(user: &str) -> Result<Account> {
+    candidates().into_iter().find(|a| a.name == user).with_context(|| format!("{user} isn't a regular account with a login shell"))
+}
+
+/// Get the account's systemd running (linger), so `systemctl --user` works for
+/// the tool without a login, and write the tool where the account can run it.
+pub async fn prepare(a: &Account, network: &str) -> Result<()> {
+    if net(network).is_none() {
+        bail!("unknown network {network}");
+    }
+    if !Path::new("/var/lib/systemd/linger").join(&a.name).exists() {
+        let o = output(
+            {
+                let mut c = std::process::Command::new("loginctl");
+                c.args(["enable-linger", &a.name]);
+                c
+            },
+            Duration::from_secs(15),
+        )
+        .await?;
+        if !o.status.success() {
+            bail!("loginctl enable-linger {}: {}", a.name, String::from_utf8_lossy(&o.stderr).trim());
+        }
+    }
+    let bus = PathBuf::from(format!("/run/user/{}/bus", a.uid));
+    for _ in 0..40 {
+        if bus.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    if !bus.exists() {
+        bail!("{}'s systemd didn't start (no {})", a.name, bus.display());
+    }
+    std::fs::create_dir_all(TOOL_DIR)?;
+    std::fs::set_permissions(TOOL_DIR, std::fs::Permissions::from_mode(0o755))?;
+    if std::fs::read_to_string(TOOL_PATH).ok().as_deref() != Some(TOOL) {
+        let tmp = format!("{TOOL_PATH}.tmp");
+        std::fs::write(&tmp, TOOL)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&tmp, TOOL_PATH)?;
+    }
+    let _ = a.gid;
+    Ok(())
+}
+
+/// The PTY command: the tool as the account, with its environment.
+pub fn command(a: &Account, network: &str, args: &[String], mock: bool) -> std::process::Command {
+    if mock {
+        let line = args.join(" ");
+        let mut c = std::process::Command::new("/bin/bash");
+        c.args([
+            "-c",
+            &format!(
+                "printf '\\033[1m(preview) iceroot-node --network {network} {line}\\033[0m\\n'; printf 'as {}; on a real server this runs the bundled node tool.\\n'; sleep 1; printf 'press Enter to close: '; read -r _",
+                a.name
+            ),
+        ]);
+        return c;
+    }
+    let mut c = std::process::Command::new(runuser());
+    c.args(["-u", &a.name, "--", "/usr/bin/env", "-i"])
+        .args(user_env(a, network))
+        .arg("TERM=xterm-256color")
+        .args(["/bin/bash", TOOL_PATH, "--network", network])
+        .args(args)
+        .current_dir(&a.home)
+        .env_clear();
+    c
+}
+
+pub async fn install_tools(sw: &'static software::State) -> Result<String> {
+    let missing = missing_tools();
+    if missing.is_empty() {
+        bail!("everything the node tool needs is installed");
+    }
+    let pkgs: Vec<&str> = NEEDS.iter().filter(|(c, _)| missing.iter().any(|m| m == c)).map(|(_, p)| *p).collect();
+    let mut args = vec!["install"];
+    args.extend(pkgs);
+    software::start(sw, "Install node tools", vec![software::apt_get(&args)]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_are_checked() {
+        let a = |v: &[&str]| check_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(a(&["status"]).is_ok());
+        assert!(a(&["configure-forger", "--address", "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5", "--relay", "192.0.2.4,17668,ab12"]).is_ok());
+        assert!(a(&["upgrade", "--tag", "v0.1.0-testnet.2", "--backup-db"]).is_ok());
+        assert!(a(&[]).is_err());
+        assert!(a(&["rm"]).is_err());
+        assert!(a(&["status", "$(id)"]).is_err());
+        assert!(a(&["logs", "relay;id"]).is_err());
+        assert!(a(&["status", ""]).is_err());
+    }
+
+    #[test]
+    fn tool_is_bundled() {
+        assert!(TOOL.starts_with("#!"));
+        assert!(!tool_version().is_empty());
+        // Every command the pane offers is one the tool knows.
+        for c in COMMANDS {
+            assert!(TOOL.contains(&format!("        {c})")) || TOOL.contains(&format!("        {c}|")), "{c}");
+        }
+    }
+
+    #[test]
+    fn chain_and_validator_parse() {
+        let n = &NETS[0];
+        let v = json!({"current_block_identifier":{"index":12,"hash":"x"},"current_block_timestamp":1797012000000i64,"genesis_block_identifier":{"index":1,"hash":n.genesis},"sync_status":{"current_index":12,"target_index":15,"stage":"idle","synced":true},"metadata":{"chain_id":17668,"protocol_version":2,"software_version":"4.3.1-heartwood.0.1.0","round":1,"seats":53,"finalized_height":10}});
+        let c = parse_chain(&v, n);
+        assert!(c.genesis_ok && c.synced);
+        assert_eq!((c.height, c.target, c.finalized, c.seats, c.block_time), (12, 15, 10, 53, 1797012000));
+        let mut bad = v.clone();
+        bad["genesis_block_identifier"]["hash"] = json!("ff");
+        assert!(!parse_chain(&bad, n).genesis_ok);
+        let val = json!({"name":"g","status":"active","registration_height":1,"keys":{"consensus":{"key_id":"a7"}},"ranking":{"rank":3,"seated":true,"vote_weight":"5","voters":2}});
+        let fin = json!({"seated":true,"eligible":true,"jailed":null});
+        let p = parse_validator(&val, &fin);
+        assert_eq!((p.rank, p.voters, p.seated, p.eligible, p.jailed.clone()), (3, 2, true, Some(true), None));
+        assert_eq!(p.consensus_key, "a7");
+    }
+
+    #[test]
+    fn tcp_peers() {
+        // 17668 = 0x4504: one listener, one inbound, one outbound, one loopback.
+        let t = "  sl  local_address rem_address   st\n   0: 00000000:4504 00000000:0000 0A 0\n   1: 0A00000A:4504 0B00000A:D431 01 0\n   2: 0A00000A:9C40 0C00000A:4504 01 0\n   3: 0100007F:4504 0100007F:A000 01 0\n";
+        let v = parse_tcp(t);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v.iter().filter(|(l, r)| l.1 == 17668 && !loopback(&r.0)).count(), 1);
+        assert_eq!(v.iter().filter(|(_, r)| r.1 == 17668).count(), 1);
+        assert!(loopback("0100007F"));
+        assert!(!loopback("0B00000A"));
+        assert!(loopback("00000000000000000000000001000000"));
+    }
+
+    #[test]
+    fn doctor_parse() {
+        let d = parse_doctor("\x1b[33mWARN\x1b[0m keys.stray: validators.json unused\nOK  api\nSummary: 12 ok, 1 warn, 0 fail\n", 1);
+        assert_eq!(d.summary, "12 ok, 1 warn, 0 fail");
+        assert_eq!(d.lines, ["WARN keys.stray: validators.json unused"]);
+    }
+
+    #[test]
+    fn state_values() {
+        assert_eq!(state_get("ROLE=relay\nVALIDATOR_ADDRESS=tice1x\nROLE=forger\n", "ROLE"), "forger");
+        assert_eq!(state_get("", "ROLE"), "");
+    }
+}

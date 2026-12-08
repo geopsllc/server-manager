@@ -285,6 +285,14 @@ pub enum Request {
     HostShell { session: SessionToken, cols: u16, rows: u16 },
     /// Every process with CPU/memory/I/O rates (sampled against the previous call).
     Processes { session: SessionToken },
+    /// Heartwood nodes on this host: live status of each.
+    IceOverview { session: SessionToken },
+    /// Run the bundled node tool as the node's account in a PTY (`args` = its
+    /// command line). After `Ok` the connection switches to raw frames, like
+    /// [`Request::ExecAttach`].
+    IceRun { session: SessionToken, user: String, network: String, args: Vec<String>, cols: u16, rows: u16 },
+    /// Install the tools the node tool needs (curl, jq, gnupg) as a software job.
+    IceInstallTools { session: SessionToken },
     /// Command line, open files, sockets and more for one process.
     /// `with`: the other processes of the same program, whose sockets are listed too.
     ProcessDetail {
@@ -378,6 +386,7 @@ pub enum Response {
     Vms(VmOverview),
     VmImages { images: Vec<VmImage>, error: Option<String> },
     Processes(ProcOverview),
+    IceOverview(IceOverview),
     ProcessDetail(ProcDetail),
     FsPlaces { places: Vec<FsPlace> },
     FsListing(FsListing),
@@ -1838,14 +1847,121 @@ pub struct UiLayout {
     /// Page ids left out of the sidebar (still reachable by their address).
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// Pages that are hidden until an admin shows them, and were shown.
+    #[serde(default)]
+    pub shown: Vec<String>,
 }
 
 impl UiLayout {
     /// Page ids are short lowercase words; at most 64 of each.
     pub fn valid(&self) -> bool {
         let ok = |v: &Vec<String>| v.len() <= 64 && v.iter().all(|id| (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
-        ok(&self.order) && ok(&self.hidden)
+        ok(&self.order) && ok(&self.hidden) && ok(&self.shown)
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceOverview {
+    pub networks: Vec<String>,
+    /// Accounts a node can be installed for (regular users with a login shell).
+    pub accounts: Vec<String>,
+    /// Tools the node tool needs that aren't installed.
+    pub missing_tools: Vec<String>,
+    pub nodes: Vec<IceNode>,
+    /// The software job (installing tools), if one runs or just ran.
+    pub job: Option<SoftwareJob>,
+    pub tool_version: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceNode {
+    pub user: String,
+    pub network: String,
+    /// From the node tool's state: "relay", "forger" (split host) or "".
+    pub role: String,
+    pub address: String,
+    pub binary: bool,
+    pub version: String,
+    pub linger: bool,
+    pub node_key: bool,
+    pub consensus_key: bool,
+    pub forger_config: bool,
+    /// none | present | signed
+    pub signing_record: String,
+    pub units: Vec<IceUnit>,
+    pub chain: Option<IceChain>,
+    pub chain_error: String,
+    pub peers_in: u32,
+    pub peers_out: u32,
+    /// All of the node's units together.
+    pub cpu: f32,
+    pub mem: u64,
+    pub data_size: Option<u64>,
+    pub disk_free: u64,
+    pub disk_total: u64,
+    pub validator: Option<IceValidator>,
+    pub validator_error: String,
+    pub doctor: Option<IceDoctor>,
+    pub forger_relays: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceUnit {
+    /// relay | forger | forger-first
+    pub role: String,
+    pub unit: String,
+    pub active: String,
+    pub sub: String,
+    /// Unix seconds it entered its current state (0 = unknown).
+    pub since: i64,
+    pub restarts: u32,
+    pub enabled: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceChain {
+    pub height: u64,
+    pub target: u64,
+    pub stage: String,
+    pub synced: bool,
+    pub finalized: u64,
+    pub round: u64,
+    pub seats: u32,
+    pub chain_id: u64,
+    pub genesis_ok: bool,
+    /// Unix seconds of the newest block.
+    pub block_time: i64,
+    pub software_version: String,
+    pub protocol_version: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceValidator {
+    pub name: String,
+    pub status: String,
+    pub rank: u32,
+    pub seated: bool,
+    pub eligible: Option<bool>,
+    pub jailed: Option<String>,
+    pub vote_weight: String,
+    pub voters: u32,
+    pub registration_height: u64,
+    pub consensus_key: String,
+    /// The configured consensus key matches the registered one (None: unknown).
+    pub key_match: Option<bool>,
+    pub produced_30d: Option<u64>,
+    pub missed_30d: Option<u64>,
+    pub reliability_note: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceDoctor {
+    /// Unix seconds of the run.
+    pub at: i64,
+    /// 0 ok, 1 warnings, 2+ failures.
+    pub code: i32,
+    pub summary: String,
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

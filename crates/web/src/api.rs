@@ -146,6 +146,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/files/zip", get(fs_zip))
         .route("/api/files/upload", post(fs_upload).layer(axum::extract::DefaultBodyLimit::disable()))
         .route("/api/processes", get(processes))
+        .route("/api/iceroot", get(ice_overview))
+        .route("/api/iceroot/tools", post(ice_tools))
+        .route("/api/iceroot/terminal", get(ice_terminal_ws))
         .route("/api/processes/{pid}", get(process_detail))
         .route("/api/processes/{pid}/signal", post(process_signal))
         .route("/api/processes/unit/signal", post(unit_signal))
@@ -1567,6 +1570,47 @@ async fn fs_upload(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Que
 /// Most PIDs one details request looks at for sockets.
 const fn procs_max() -> usize {
     1024
+}
+
+async fn ice_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::IceOverview { session: s.token }).await? {
+        AgentResp::IceOverview(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn ice_tools(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::IceInstallTools { session: s.token }).await? {
+        AgentResp::Done { message } => Ok(Json(json!({ "message": message }))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct IceTermQuery {
+    user: String,
+    network: String,
+    /// The node tool's command line as a JSON array of strings.
+    args: String,
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+/// The node tool in a terminal; same protocol as the host terminal.
+async fn ice_terminal_ws(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Authed(s): Authed,
+    Query(q): Query<IceTermQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    if !same_origin(&headers, &uri) {
+        return Err(ApiError(StatusCode::FORBIDDEN, ErrorCode::Forbidden, "bad origin".into()));
+    }
+    let args: Vec<String> = serde_json::from_str(&q.args).map_err(|_| ApiError(StatusCode::BAD_REQUEST, ErrorCode::Invalid, "bad command line".into()))?;
+    let req = Request::IceRun { session: s.token, user: q.user, network: q.network, args, cols: q.cols.unwrap_or(80), rows: q.rows.unwrap_or(24) };
+    Ok(ws.on_upgrade(move |socket| terminal_bridge(app, socket, req)))
 }
 
 async fn processes(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

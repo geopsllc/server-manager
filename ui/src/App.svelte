@@ -56,7 +56,10 @@
     { id: 'network', label: 'Network', icon: 'network' },
     { id: 'wireguard', label: 'WireGuard', icon: 'vpn' },
     { id: 'vms', label: 'VMs', icon: 'vm' },
+    { id: 'iceroot', label: 'IceRoot', icon: 'snow' },
   ];
+  /** Pages that start out of the menu until an admin shows them (Edit menu). */
+  const DEFAULT_HIDDEN = ['iceroot'];
   let current = $derived(nav.find((n) => n.id === route) ?? nav[0]);
 
   // Sidebar layout, remembered in this browser.
@@ -74,6 +77,9 @@
   // kept on the server. (An order saved in this browser by older versions is the fallback.)
   let order = $state<string[]>(load('sm.sidebar.order', []));
   let hidden = $state<string[]>([]);
+  // Default-hidden pages that were shown.
+  let shownIds = $state<string[]>([]);
+  let off = $derived([...hidden, ...DEFAULT_HIDDEN.filter((id) => !shownIds.includes(id))]);
   let editing = $state(false);
   let admin = $derived(me?.role === 'admin');
   let compact = $derived(sideW <= COMPACT_W && !editing);
@@ -86,19 +92,20 @@
   const PINNED = 'dashboard';
   // While editing, everything shows (hidden ones dimmed); otherwise hidden pages drop out,
   // except the one open right now (reached by its address).
-  let shown = $derived(editing ? ordered : ordered.filter((n) => !hidden.includes(n.id) || n.id === route));
+  let shown = $derived(editing ? ordered : ordered.filter((n) => !off.includes(n.id) || n.id === route));
 
   async function loadLayout() {
-    const l = await api<{ order: string[]; hidden: string[] }>('/ui/layout').catch(() => null);
+    const l = await api<{ order: string[]; hidden: string[]; shown?: string[] }>('/ui/layout').catch(() => null);
     if (!l) return;
     if (l.order.length) order = l.order;
     hidden = l.hidden;
+    shownIds = l.shown ?? [];
   }
 
   let saveError = $state('');
   async function saveLayout() {
     try {
-      await post('/ui/layout', { order, hidden });
+      await post('/ui/layout', { order, hidden, shown: shownIds });
       localStorage.removeItem('sm.sidebar.order');
       saveError = '';
     } catch (e) {
@@ -109,7 +116,8 @@
   function toggleHidden(e: Event, id: string) {
     e.preventDefault();
     e.stopPropagation();
-    hidden = hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id];
+    if (DEFAULT_HIDDEN.includes(id)) shownIds = shownIds.includes(id) ? shownIds.filter((h) => h !== id) : [...shownIds, id];
+    else hidden = hidden.includes(id) ? hidden.filter((h) => h !== id) : [...hidden, id];
     saveLayout();
   }
 
@@ -161,6 +169,7 @@
     if (!confirm('Show every page again, in the default order?')) return;
     order = [];
     hidden = [];
+    shownIds = [];
     saveLayout();
   }
 
@@ -223,15 +232,15 @@
       {/if}
       <nav class:editing ondragover={(e) => dragId && e.preventDefault()} ondrop={drop}>
         {#each shown as item (item.id)}
-          {@const off = hidden.includes(item.id)}
+          {@const isOff = off.includes(item.id)}
           <a
             href="#/{item.id}"
             class:active={route === item.id}
-            class:off
+            class:off={isOff}
             class:dragging={dragId === item.id}
             class:drop-before={dropAt?.id === item.id && !dropAt.after && dragId !== item.id}
             class:drop-after={dropAt?.id === item.id && dropAt.after && dragId !== item.id}
-            title={compact ? item.label : off && !editing ? 'Hidden from the menu: open now by its address' : admin ? 'Drag to reorder' : item.label}
+            title={compact ? item.label : isOff && !editing ? 'Hidden from the menu: open now by its address' : admin ? 'Drag to reorder' : item.label}
             draggable={admin}
             ondragstart={(e) => {
               dragId = item.id;
@@ -245,8 +254,8 @@
             <span>{item.label}</span>
             {#if item.soon}<em>soon</em>{/if}
             {#if editing && item.id !== PINNED}
-              <button class="eye" class:off title={off ? `Show ${item.label} in the menu` : `Hide ${item.label} from the menu`} onclick={(e) => toggleHidden(e, item.id)}>
-                <Icon name={off ? 'eyeoff' : 'eye'} size={15} />
+              <button class="eye" class:off={isOff} title={isOff ? `Show ${item.label} in the menu` : `Hide ${item.label} from the menu`} onclick={(e) => toggleHidden(e, item.id)}>
+                <Icon name={isOff ? 'eyeoff' : 'eye'} size={15} />
               </button>
             {/if}
           </a>
@@ -255,7 +264,7 @@
       {#if editing}
         <div class="edit-bar">
           {#if saveError}<span class="save-err" title={saveError}>Not saved</span>{/if}
-          {#if order.length || hidden.length}<button class="ghost sm" onclick={resetLayout}>Reset</button>{/if}
+          {#if order.length || hidden.length || shownIds.length}<button class="ghost sm" onclick={resetLayout}>Reset</button>{/if}
           <button class="primary sm" onclick={() => (editing = false)}>Done</button>
         </div>
       {/if}
@@ -313,6 +322,8 @@
         <Processes {me} />
       {:else if route === 'files'}
         <Files {me} />
+      {:else if route === 'iceroot'}
+        {#await import('./pages/IceRoot.svelte') then m}<m.default {me} />{/await}
       {:else if route === 'terminal'}
         <!-- kept mounted below, so shells survive switching pages -->
       {:else}
