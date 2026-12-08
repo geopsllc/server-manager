@@ -59,13 +59,24 @@ fn template_present(name: &str) -> bool {
     }
 }
 
+/// "normal" misses bots that disconnect before failing a password ("Connection
+/// closed by authenticating user root ... [preauth]"), so they never get banned
+/// while the Security page lists every try. "aggressive" counts them too; a key
+/// login that succeeds never matches.
+const SSHD_MODE: &str = "aggressive";
+
 /// Keys a template needs besides enabled/limits.
 async fn template_keys(name: &str) -> Vec<(String, String)> {
     let kv = |k: &str, v: String| (k.to_string(), v);
     match name {
         // The journal is the one place sshd's lines always reach (no auth.log on a
         // minimal install). Ubuntu's OpenSSH logs per-connection lines as sshd-session.
-        "sshd" => vec![kv("backend", "systemd".into()), kv("journalmatch", "_COMM=sshd + _COMM=sshd-session".into()), kv("port", sshd_ports().await.unwrap_or_else(|| "ssh".into()))],
+        "sshd" => vec![
+            kv("backend", "systemd".into()),
+            kv("journalmatch", "_COMM=sshd + _COMM=sshd-session".into()),
+            kv("port", sshd_ports().await.unwrap_or_else(|| "ssh".into())),
+            kv("mode", SSHD_MODE.into()),
+        ],
         "server-manager" => vec![
             kv("filter", "server-manager".into()),
             kv("backend", "systemd".into()),
@@ -618,6 +629,10 @@ pub async fn configure_jail(st: &State, j: &JailSettings) -> Result<String> {
     set(keys, "enabled", j.enabled.to_string());
     for (k, v) in extra {
         set(keys, &k, v);
+    }
+    // sshd jails made before the mode was set get it on their next save.
+    if j.name == "sshd" && j.enabled && !keys.iter().any(|(k, _)| k == "mode") {
+        set(keys, "mode", SSHD_MODE.into());
     }
     set(keys, "maxretry", j.maxretry.to_string());
     set(keys, "findtime", j.findtime.to_string());
