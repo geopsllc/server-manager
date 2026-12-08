@@ -1346,6 +1346,27 @@ pub struct NewVm {
     pub ssh_keys: String,
     pub autostart: bool,
     pub start: bool,
+    /// Address setup inside the VM, applied by cloud-init on first boot.
+    pub ipv4: VmIpMode,
+    /// "192.0.2.50/24" when manual.
+    pub ipv4_address: String,
+    pub ipv4_gateway: String,
+    pub ipv6: VmIpMode,
+    /// "2001:db8::50/64" when manual.
+    pub ipv6_address: String,
+    pub ipv6_gateway: String,
+    /// DNS servers, separated by spaces or commas; empty = from DHCP / router adverts.
+    pub dns: String,
+}
+
+/// Auto = DHCP for IPv4, SLAAC/DHCPv6 for IPv6.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VmIpMode {
+    #[default]
+    Auto,
+    Manual,
+    Off,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

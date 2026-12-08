@@ -28,6 +28,13 @@
   let keys = $state('');
   let start = $state(true);
   let autostart = $state(false);
+  let ipv4 = $state<'auto' | 'manual'>('auto');
+  let ipv4Address = $state('');
+  let ipv4Gateway = $state('');
+  let ipv6 = $state<'auto' | 'manual' | 'off'>('auto');
+  let ipv6Address = $state('');
+  let ipv6Gateway = $state('');
+  let dns = $state('');
   let err = $state('');
   let busy = $state(false);
 
@@ -91,6 +98,13 @@
         ssh_keys: keys,
         autostart,
         start,
+        ipv4,
+        ipv4_address: ipv4Address.trim(),
+        ipv4_gateway: ipv4Gateway.trim(),
+        ipv6,
+        ipv6_address: ipv6Address.trim(),
+        ipv6_gateway: ipv6Gateway.trim(),
+        dns,
       });
       ondone(r.message);
     } catch (e) {
@@ -157,6 +171,41 @@
       {/if}
     </div>
 
+    <fieldset>
+      <legend>Addresses <span class="faint">(set inside the VM on its first boot)</span></legend>
+      <div class="row3">
+        <label>
+          IPv4
+          <select bind:value={ipv4}>
+            <option value="auto">Automatic (DHCP)</option>
+            <option value="manual">Manual</option>
+          </select>
+        </label>
+        {#if ipv4 === 'manual'}
+          <label>Address <input bind:value={ipv4Address} required placeholder="192.0.2.50/24" spellcheck="false" class="mono" /></label>
+          <label>Gateway <input bind:value={ipv4Gateway} placeholder="192.0.2.1" spellcheck="false" class="mono" /></label>
+        {/if}
+      </div>
+      <div class="row3">
+        <label>
+          IPv6
+          <select bind:value={ipv6}>
+            <option value="auto">Automatic (router adverts / DHCPv6)</option>
+            <option value="manual">Manual</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        {#if ipv6 === 'manual'}
+          <label>Address <input bind:value={ipv6Address} required placeholder="2001:db8::50/64" spellcheck="false" class="mono" /></label>
+          <label>Gateway <input bind:value={ipv6Gateway} placeholder="fe80::1" spellcheck="false" class="mono" /></label>
+        {/if}
+      </div>
+      <label>
+        DNS servers <span class="faint">({ipv4 === 'auto' || ipv6 === 'auto' ? 'optional; empty = from DHCP / the router' : 'needed: first boot downloads the SSH server'})</span>
+        <input bind:value={dns} placeholder="1.1.1.1 9.9.9.9" spellcheck="false" class="mono" />
+      </label>
+    </fieldset>
+
     <div class="row3">
       <label>Login name <input bind:value={login} required autocomplete="off" spellcheck="false" /><span class="hint">sudo without a password</span></label>
       <label>Password <input type="password" bind:value={password} autocomplete="new-password" /></label>
@@ -194,6 +243,9 @@
   .oses { display: flex; flex-wrap: wrap; gap: 6px; }
   .os { font-size: 12.5px; padding: 4px 11px; border-radius: 99px; background: transparent; border: 1px solid var(--border-strong); color: var(--muted); }
   .os.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-dim); }
+  fieldset { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 12px; margin: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  legend { font-size: 12.5px; color: var(--text); padding: 0 4px; }
+  .mono { font-family: var(--mono); }
   .checks { display: flex; gap: 20px; }
   .check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
   .check input { width: 15px; height: 15px; accent-color: var(--accent); }

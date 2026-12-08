@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use proto::validate::{image_alias, password as valid_password, username as valid_user, vm_name};
-use proto::{NewVm, Vm, VmAction, VmCreating, VmImage, VmLimits, VmNetwork, VmOverview, VmPool, VmSnapshot, VmSnapshotOp, VmTerm};
+use proto::{NewVm, Vm, VmIpMode, VmAction, VmCreating, VmImage, VmLimits, VmNetwork, VmOverview, VmPool, VmSnapshot, VmSnapshotOp, VmTerm};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -477,7 +477,7 @@ async fn hash_password(pw: &str, mock: bool) -> Result<String> {
 
 /// cloud-init user-data: one sudo user with a password and/or SSH keys, and an
 /// SSH server (the linuxcontainers.org cloud images don't ship one).
-pub fn user_data(user: &str, hash: Option<&str>, keys: &[String]) -> String {
+pub fn user_data(user: &str, hash: Option<&str>, keys: &[String], no_ipv6: bool) -> String {
     let mut u = json!({
         "name": user,
         "shell": "/bin/bash",
@@ -491,7 +491,7 @@ pub fn user_data(user: &str, hash: Option<&str>, keys: &[String]) -> String {
         u["ssh_authorized_keys"] = json!(keys);
     }
     // JSON is valid YAML; cloud-init only needs the header line.
-    let cfg = json!({
+    let mut cfg = json!({
         "users": [u],
         "ssh_pwauth": hash.is_some(),
         "package_update": true,
@@ -499,7 +499,133 @@ pub fn user_data(user: &str, hash: Option<&str>, keys: &[String]) -> String {
         // The unit is "ssh" on Debian/Ubuntu and "sshd" elsewhere.
         "runcmd": ["systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd"],
     });
+    if no_ipv6 {
+        // The network config already turns off router adverts and DHCPv6; this
+        // also removes link-local addresses, on every renderer, at every boot.
+        cfg["write_files"] = json!([{"path": NO_IPV6_SYSCTL, "content": "net.ipv6.conf.all.disable_ipv6 = 1\nnet.ipv6.conf.default.disable_ipv6 = 1\n"}]);
+        cfg["runcmd"].as_array_mut().unwrap().insert(0, json!(format!("sysctl -q -p {NO_IPV6_SYSCTL}")));
+    }
     format!("#cloud-config\n{cfg}\n")
+}
+
+const NO_IPV6_SYSCTL: &str = "/etc/sysctl.d/60-no-ipv6.conf";
+
+fn cidr<T: std::str::FromStr>(s: &str, max: u8, what: &str) -> Result<(T, u8)> {
+    let bad = || anyhow::anyhow!("{what}: an address with its prefix length, like {}", if max == 32 { "192.0.2.50/24" } else { "2001:db8::50/64" });
+    let (a, p) = s.trim().split_once('/').ok_or_else(bad)?;
+    let a: T = a.parse().map_err(|_| bad())?;
+    let p: u8 = p.parse().map_err(|_| bad())?;
+    if p == 0 || p > max {
+        return Err(bad());
+    }
+    Ok((a, p))
+}
+
+fn same_net(a: u128, b: u128, prefix: u8, bits: u8) -> bool {
+    let shift = bits - prefix;
+    (a >> shift) == (b >> shift)
+}
+
+/// cloud-init network-config (v2) for the VM's adapter, matched by MAC, and
+/// whether IPv6 is off. None when everything is automatic and no DNS is set,
+/// so the image keeps its own default.
+pub fn network_config(n: &NewVm, mac: &str) -> Result<Option<(String, bool)>> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let dns: Vec<IpAddr> = n
+        .dns
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|x| !x.is_empty())
+        .map(|x| x.parse().map_err(|_| anyhow::anyhow!("DNS server {x:?} isn't an IP address")))
+        .collect::<Result<_>>()?;
+    if dns.len() > 3 {
+        bail!("DNS: three servers at most");
+    }
+    if n.ipv4 == VmIpMode::Auto && n.ipv6 == VmIpMode::Auto && dns.is_empty() {
+        return Ok(None);
+    }
+    if n.ipv4 == VmIpMode::Off && n.ipv6 == VmIpMode::Off {
+        bail!("turn on IPv4 or IPv6, or the VM has no network");
+    }
+    let mut e = json!({"match": {"macaddress": mac}, "dhcp4": n.ipv4 == VmIpMode::Auto, "dhcp6": n.ipv6 == VmIpMode::Auto});
+    let mut addresses: Vec<String> = vec![];
+    let mut routes: Vec<Value> = vec![];
+    let mut gateway = false;
+    if n.ipv4 == VmIpMode::Manual {
+        let (a, p) = cidr::<Ipv4Addr>(&n.ipv4_address, 32, "IPv4 address")?;
+        let (ai, host) = (u32::from(a) as u128, 32 - p);
+        if a.is_unspecified() || a.is_multicast() || a.is_loopback() || a.is_broadcast() {
+            bail!("IPv4 address: {a} can't be a VM's address");
+        }
+        if host >= 2 {
+            let m = (1u128 << host) - 1;
+            if ai & m == 0 || ai & m == m {
+                bail!("IPv4 address: {a} is the network or broadcast address of /{p}");
+            }
+        }
+        addresses.push(format!("{a}/{p}"));
+        let g = n.ipv4_gateway.trim();
+        if !g.is_empty() {
+            let gw: Ipv4Addr = g.parse().map_err(|_| anyhow::anyhow!("IPv4 gateway {g:?} isn't an IPv4 address"))?;
+            if gw == a || !same_net(u32::from(gw) as u128, ai, p, 32) {
+                bail!("IPv4 gateway: {gw} isn't another address in {a}/{p}");
+            }
+            routes.push(json!({"to": "0.0.0.0/0", "via": gw.to_string()}));
+            gateway = true;
+        }
+    }
+    if n.ipv6 == VmIpMode::Manual {
+        let (a, p) = cidr::<Ipv6Addr>(&n.ipv6_address, 128, "IPv6 address")?;
+        if a.is_unspecified() || a.is_multicast() || a.is_loopback() || (a.segments()[0] & 0xffc0) == 0xfe80 {
+            bail!("IPv6 address: {a} can't be a VM's address");
+        }
+        addresses.push(format!("{a}/{p}"));
+        let g = n.ipv6_gateway.trim();
+        if !g.is_empty() {
+            let gw: Ipv6Addr = g.parse().map_err(|_| anyhow::anyhow!("IPv6 gateway {g:?} isn't an IPv6 address"))?;
+            let link_local = (gw.segments()[0] & 0xffc0) == 0xfe80;
+            if gw == a || !(link_local || same_net(u128::from(gw), u128::from(a), p, 128)) {
+                bail!("IPv6 gateway: {gw} isn't in {a}/{p} or link-local (fe80::…)");
+            }
+            routes.push(json!({"to": "::/0", "via": gw.to_string()}));
+            gateway = true;
+        }
+    }
+    if n.ipv6 != VmIpMode::Auto {
+        e["accept-ra"] = json!(false);
+    }
+    if n.ipv6 == VmIpMode::Off {
+        e["link-local"] = json!([]);
+    }
+    for d in &dns {
+        match d {
+            IpAddr::V4(_) if n.ipv4 == VmIpMode::Off => bail!("DNS server {d}: IPv4 is off"),
+            IpAddr::V6(_) if n.ipv6 == VmIpMode::Off => bail!("DNS server {d}: IPv6 is off"),
+            _ => {}
+        }
+    }
+    // Nothing automatic: first boot installs the SSH server, so it needs a way out.
+    if n.ipv4 != VmIpMode::Auto && n.ipv6 != VmIpMode::Auto && (!gateway || dns.is_empty()) {
+        bail!("with no automatic setup the VM needs a gateway and a DNS server (first boot downloads the SSH server)");
+    }
+    if !addresses.is_empty() {
+        e["addresses"] = json!(addresses);
+    }
+    if !routes.is_empty() {
+        e["routes"] = json!(routes);
+    }
+    if !dns.is_empty() {
+        e["nameservers"] = json!({"addresses": dns.iter().map(|d| d.to_string()).collect::<Vec<_>>()});
+    }
+    let cfg = json!({"version": 2, "ethernets": {"lan": e}});
+    Ok(Some((format!("{cfg}\n"), n.ipv6 == VmIpMode::Off)))
+}
+
+/// A random locally administered MAC in Incus' range, so the network config can
+/// name the adapter before Incus creates it.
+fn random_mac() -> Result<String> {
+    let mut b = [0u8; 3];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+    Ok(format!("10:66:6a:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2]))
 }
 
 pub async fn create(st: &'static State, sw: &'static software::State, n: NewVm) -> Result<String> {
@@ -545,11 +671,15 @@ pub async fn create(st: &'static State, sw: &'static software::State, n: NewVm) 
     if pw.is_none() && keys.is_empty() {
         bail!("set a password or an SSH key, or you won't be able to log in");
     }
+    let mac = random_mac()?;
+    let netcfg = network_config(&n, &mac)?;
     let hash = match pw {
         Some(p) => Some(hash_password(p, st.mock.is_some()).await?),
         None => None,
     };
-    let body = json!({
+    let no_ipv6 = netcfg.as_ref().is_some_and(|c| c.1);
+    let mut eth0 = nic(&n.network)?;
+    let mut body = json!({
         "name": n.name,
         "type": "virtual-machine",
         "source": {"type": "image", "mode": "pull", "server": IMAGES, "protocol": "simplestreams", "alias": n.image},
@@ -558,13 +688,17 @@ pub async fn create(st: &'static State, sw: &'static software::State, n: NewVm) 
             "limits.cpu": n.cpus.to_string(),
             "limits.memory": format!("{}GiB", n.memory_gib),
             "boot.autostart": n.autostart.to_string(),
-            "cloud-init.user-data": user_data(&n.user, hash.as_deref(), &keys),
+            "cloud-init.user-data": user_data(&n.user, hash.as_deref(), &keys, no_ipv6),
         },
         "devices": {
             "root": {"type": "disk", "path": "/", "pool": n.pool, "size": format!("{}GiB", n.disk_gib)},
-            "eth0": nic(&n.network)?,
         },
     });
+    if let Some((cfg, _)) = netcfg {
+        body["config"]["cloud-init.network-config"] = json!(cfg);
+        eth0["hwaddr"] = json!(mac);
+    }
+    body["devices"]["eth0"] = eth0;
     {
         let mut c = st.creating.lock().unwrap();
         c.retain(|x| x.name != n.name);
@@ -852,6 +986,71 @@ pub async fn exit_code(op: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    fn net(v4: VmIpMode, a4: &str, g4: &str, v6: VmIpMode, a6: &str, g6: &str, dns: &str) -> NewVm {
+        NewVm { ipv4: v4, ipv4_address: a4.into(), ipv4_gateway: g4.into(), ipv6: v6, ipv6_address: a6.into(), ipv6_gateway: g6.into(), dns: dns.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn network_config_cases() {
+        use VmIpMode::*;
+        let mac = "10:66:6a:01:02:03";
+        let cfg = |n: NewVm| network_config(&n, mac);
+        let parse = |c: (String, bool)| (serde_json::from_str::<Value>(&c.0).unwrap()["ethernets"]["lan"].clone(), c.1);
+        // All automatic: leave the image's own setup alone.
+        assert!(cfg(net(Auto, "", "", Auto, "", "", "")).unwrap().is_none());
+        // Manual IPv4, IPv6 off.
+        let (e, off) = parse(cfg(net(Manual, "192.0.2.50/24", "192.0.2.1", Off, "", "", "192.0.2.1, 198.51.100.53")).unwrap().unwrap());
+        assert!(off);
+        assert_eq!(e["match"]["macaddress"], mac);
+        assert_eq!(e["dhcp4"], false);
+        assert_eq!(e["dhcp6"], false);
+        assert_eq!(e["accept-ra"], false);
+        assert_eq!(e["link-local"], json!([]));
+        assert_eq!(e["addresses"], json!(["192.0.2.50/24"]));
+        assert_eq!(e["routes"], json!([{"to": "0.0.0.0/0", "via": "192.0.2.1"}]));
+        assert_eq!(e["nameservers"]["addresses"], json!(["192.0.2.1", "198.51.100.53"]));
+        // DHCP with manual IPv6 and a link-local gateway.
+        let (e, off) = parse(cfg(net(Auto, "", "", Manual, "2001:db8::50/64", "fe80::1", "")).unwrap().unwrap());
+        assert!(!off);
+        assert_eq!(e["dhcp4"], true);
+        assert_eq!(e["addresses"], json!(["2001:db8::50/64"]));
+        assert_eq!(e["routes"], json!([{"to": "::/0", "via": "fe80::1"}]));
+        assert!(e.get("link-local").is_none());
+        // Only DNS changed.
+        let (e, _) = parse(cfg(net(Auto, "", "", Auto, "", "", "2001:db8::53")).unwrap().unwrap());
+        assert_eq!(e["dhcp4"], true);
+        assert_eq!(e["dhcp6"], true);
+        assert!(e.get("accept-ra").is_none());
+        // Refused.
+        for (n, why) in [
+            (net(Manual, "192.0.2.50", "", Auto, "", "", ""), "prefix"),
+            (net(Manual, "192.0.2.0/24", "", Auto, "", "", ""), "network"),
+            (net(Manual, "192.0.2.255/24", "", Auto, "", "", ""), "broadcast"),
+            (net(Manual, "192.0.2.50/24", "198.51.100.1", Auto, "", "", ""), "isn't another"),
+            (net(Manual, "192.0.2.50/24", "192.0.2.50", Auto, "", "", ""), "isn't another"),
+            (net(Auto, "", "", Manual, "2001:db8::50/64", "2001:db9::1", ""), "isn't in"),
+            (net(Off, "", "", Off, "", "", ""), "no network"),
+            (net(Manual, "192.0.2.50/24", "", Off, "", "", "192.0.2.1"), "gateway and a DNS"),
+            (net(Manual, "192.0.2.50/24", "192.0.2.1", Off, "", "", ""), "gateway and a DNS"),
+            (net(Manual, "192.0.2.50/24", "192.0.2.1", Off, "", "", "2001:db8::53"), "IPv6 is off"),
+            (net(Auto, "", "", Auto, "", "", "dns.example"), "isn't an IP"),
+        ] {
+            let e = cfg(n).unwrap_err().to_string();
+            assert!(e.contains(why), "{why}: {e}");
+        }
+        // A /31 point-to-point address is fine.
+        assert!(cfg(net(Manual, "192.0.2.0/31", "192.0.2.1", Auto, "", "", "")).is_ok());
+    }
+
+    #[test]
+    fn no_ipv6_user_data() {
+        let u = user_data("u", None, &["ssh-ed25519 AAAA k".into()], true);
+        let v: Value = serde_json::from_str(u.strip_prefix("#cloud-config\n").unwrap()).unwrap();
+        assert_eq!(v["write_files"][0]["path"], NO_IPV6_SYSCTL);
+        assert!(v["runcmd"][0].as_str().unwrap().starts_with("sysctl"));
+        assert!(random_mac().unwrap().starts_with("10:66:6a:"));
+    }
+
     #[test]
     fn creating_vm_shows_once() {
         let vm = |n: &str| Vm { name: n.into(), ..Default::default() };
@@ -881,7 +1080,7 @@ mod tests {
 
     #[test]
     fn cloud_init() {
-        let u = user_data("georgi", Some("$6$x$y"), &["ssh-ed25519 AAAA me@mac".into()]);
+        let u = user_data("georgi", Some("$6$x$y"), &["ssh-ed25519 AAAA me@mac".into()], false);
         assert!(u.starts_with("#cloud-config\n"));
         let v: Value = serde_json::from_str(u.lines().nth(1).unwrap()).unwrap();
         assert_eq!(v["users"][0]["name"], "georgi");
