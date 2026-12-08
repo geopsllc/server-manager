@@ -1,14 +1,17 @@
 //! A Heartwood relay and forger on one box, for the preview.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use proto::{IceChain, IceDoctor, IceNode, IceOverview, IceUnit, IceValidator, SoftwareJob};
+use anyhow::{bail, Result};
+use proto::{IceChain, IceDoctor, IceLogLine, IceNode, IceOverview, IceUnit, IceValidator, SoftwareJob};
+
+use crate::iceroot::State;
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-pub fn overview(job: Option<SoftwareJob>) -> IceOverview {
+pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
     let t = now();
     // Blocks every 8 s; height moves with the clock so the page looks live.
     let height = 1 + ((t - 1_796_000_000).max(0) / 8) as u64;
@@ -26,6 +29,7 @@ pub fn overview(job: Option<SoftwareJob>) -> IceOverview {
         accounts: vec!["node".into(), "alice".into()],
         missing_tools: vec![],
         job,
+        jobs: jobs(st),
         tool_version: crate::iceroot::TOOL.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).unwrap_or("").into(),
         nodes: vec![IceNode {
             user: "node".into(),
@@ -81,6 +85,128 @@ pub fn overview(job: Option<SoftwareJob>) -> IceOverview {
             validator_error: String::new(),
             doctor: Some(IceDoctor { at: t - 240, code: 0, summary: "18 ok, 0 warn, 0 fail".into(), lines: vec![] }),
             forger_relays: vec!["127.0.0.1:17668".into()],
+            firewall: "open".into(),
+            p2p_port: 17668,
         }],
     }
+}
+
+// ---------- jobs ----------
+
+const STEP_SECS: f32 = 1.5;
+
+/// The steps a command walks through, with a line of output for each.
+fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
+    match args.first().map(String::as_str).unwrap_or("") {
+        "install-relay" => vec![
+            ("Checking the host", "x86-64, systemd 257, curl jq gpg tar present"),
+            ("Downloading v0.1.0-testnet.1", "SHA256SUMS signature good; archive hashes match"),
+            ("Installing the binary", "~/.local/bin/heartwood: features: none"),
+            ("Publishing the config", "heartwood config publish --network testnet"),
+            ("Writing the join bundle and seeds", "exceptions.json is {}; 3 seeds"),
+            ("Creating the node key", "passphrase file 0600"),
+            ("Installing the relay service", "heartwood-testnet-relay.service enabled"),
+            ("Waiting for the API", "genesis and chain id match"),
+        ],
+        "install-forger-host" => vec![
+            ("Checking the host", "x86-64, systemd 257"),
+            ("Downloading v0.1.0-testnet.1", "signature and hashes good"),
+            ("Installing the binary", "features: none"),
+            ("Publishing the config", "heartwood config publish --network testnet"),
+        ],
+        "consensus-key" => vec![("Creating the consensus key", "passphrase file 0600"), ("Checking the key", "consensus-1.key written, 0600")],
+        "configure-forger" => vec![("Writing validators.json", "key id matches the registered consensus key"), ("Pointing the forger at its relays", "127.0.0.1:17668")],
+        "forger-first-start" => vec![("Checking the registration", "validator is registered"), ("Starting heartwood-testnet-forger-first.service", "running")],
+        "forger-enable" => vec![("Stopping the first-start unit", "stopped"), ("Installing the forger service", "heartwood-testnet-forger.service enabled")],
+        "upgrade" => vec![
+            ("Downloading the release", "signature and hashes good"),
+            ("Stopping the forger", "stopped"),
+            ("Stopping the relay", "stopped"),
+            ("Replacing the binary", "4.3.1-heartwood.0.1.0"),
+            ("Starting the relay", "running"),
+            ("Waiting for sync", "synced"),
+            ("Starting the forger", "running"),
+        ],
+        "doctor" => vec![("Running heartwood doctor", "ok   host.resources\nok   keys.perms\nok   peers.reachable\nSummary: 18 ok, 0 warn, 0 fail")],
+        "check" => vec![("Checking the host", "all tools present"), ("Checking the network", "seeds reachable")],
+        "start" | "stop" | "restart" => vec![("Relay", "done"), ("Forger", "done")],
+        "backup" => vec![("Writing the archive", "~/heartwood-backups/heartwood-testnet-backup.tar.gz (0600)")],
+        "keys" => vec![("Listing the keys", "node.key, consensus-1.key\nscp lines: see the output")],
+        "node-id" => vec![("Reading the node id", "12D3KooWExampleNodeId")],
+        _ => vec![("Running", "done")],
+    }
+}
+
+pub fn start_job(st: &State, user: &str, network: &str, args: Vec<String>, title: &str) -> Result<String> {
+    let mut jobs = st.mock_jobs.lock().unwrap();
+    let key = format!("{user}/{network}");
+    if let Some((t, _, a)) = jobs.get(&key) {
+        if t.elapsed().as_secs_f32() < script(a).len() as f32 * STEP_SECS {
+            bail!("another job is still running for {user} on {network}");
+        }
+    }
+    jobs.insert(key, (Instant::now(), now(), args));
+    Ok(format!("{title}…"))
+}
+
+fn jobs(st: &State) -> Vec<proto::IceJob> {
+    st.mock_jobs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, (t, started, args))| {
+            let (user, net) = key.split_once('/').unwrap_or((key, ""));
+            let steps = script(args);
+            let shown = ((t.elapsed().as_secs_f32() / STEP_SECS) as usize + 1).min(steps.len());
+            let running = t.elapsed().as_secs_f32() < steps.len() as f32 * STEP_SECS;
+            let mut text = format!("@@title {}\n", std::iter::once(crate::iceroot::title(args)).chain(args.iter().cloned()).collect::<Vec<_>>().join("\t"));
+            for (i, (step, out)) in steps.iter().take(shown).enumerate() {
+                text += &format!("==> {step}\n");
+                if i + 1 < shown || !running {
+                    text += &format!("{out}\n");
+                }
+            }
+            if !running {
+                text += "@@exit 0\n";
+            }
+            crate::iceroot::parse_job(user, net, &text, running, *started)
+        })
+        .collect()
+}
+
+// ---------- logs ----------
+
+const LINE_MS: i64 = 2000;
+
+/// A line every two seconds, mostly from the relay; the cursor is the last
+/// line's time.
+pub fn logs(roles: &[&str], cursor: &str, lines: u32) -> (Vec<IceLogLine>, String) {
+    let end = now() * 1000 / LINE_MS;
+    let from = match cursor.parse::<i64>() {
+        Ok(c) => c / LINE_MS + 1,
+        Err(_) => end - lines.clamp(1, 2000) as i64 * 2,
+    };
+    let mut out = vec![];
+    for k in from..=end {
+        let role = match k % 6 {
+            0 => "forger",
+            3 if k % 12 == 3 => "forger-first",
+            _ => "relay",
+        };
+        if role == "forger-first" || !roles.contains(&role) {
+            continue;
+        }
+        let h = 1 + (k * LINE_MS / 1000 - 1_796_000_000).max(0) / 8;
+        let msg = match (role, k % 4) {
+            ("forger", _) => format!("INFO slot {} not ours; next in {} rounds", h, 1 + k % 7),
+            (_, 0) => format!("INFO imported block {h} ({} txs)", k % 5),
+            (_, 1) => format!("INFO finalized {}", h.saturating_sub(2)),
+            (_, 2) => format!("DEBUG peer gossip: {} in, {} out", 9, 8),
+            _ => format!("INFO round {} seat {}", 1 + h / 53, k % 53),
+        };
+        out.push(IceLogLine { t: k * LINE_MS, role: role.into(), msg });
+    }
+    let skip = out.len().saturating_sub(lines.clamp(1, 2000) as usize);
+    let out = out.split_off(skip);
+    (out, (end * LINE_MS).to_string())
 }

@@ -287,10 +287,33 @@ pub enum Request {
     Processes { session: SessionToken },
     /// Heartwood nodes on this host: live status of each.
     IceOverview { session: SessionToken },
-    /// Run the bundled node tool as the node's account in a PTY (`args` = its
-    /// command line). After `Ok` the connection switches to raw frames, like
-    /// [`Request::ExecAttach`].
-    IceRun { session: SessionToken, user: String, network: String, args: Vec<String>, cols: u16, rows: u16 },
+    /// Run one of the bundled node tool's commands as the node's account, in the
+    /// background (its own systemd unit). `passphrase`, for `pass_kind` "node" or
+    /// "consensus": written to that passphrase file first (else the tool makes one).
+    IceJob {
+        session: SessionToken,
+        user: String,
+        network: String,
+        args: Vec<String>,
+        #[serde(default)]
+        passphrase: Option<Secret>,
+        #[serde(default)]
+        pass_kind: String,
+    },
+    /// Stop the node's running job.
+    IceCancel { session: SessionToken, user: String, network: String },
+    /// Forget the node's finished job.
+    IceDismiss { session: SessionToken, user: String, network: String },
+    /// The node's service logs: the newest `lines`, or what came after `cursor`.
+    IceLogs {
+        session: SessionToken,
+        user: String,
+        network: String,
+        roles: Vec<String>,
+        #[serde(default)]
+        cursor: String,
+        lines: u32,
+    },
     /// Install the tools the node tool needs (curl, jq, gnupg) as a software job.
     IceInstallTools { session: SessionToken },
     /// Command line, open files, sockets and more for one process.
@@ -387,6 +410,7 @@ pub enum Response {
     VmImages { images: Vec<VmImage>, error: Option<String> },
     Processes(ProcOverview),
     IceOverview(IceOverview),
+    IceLogs { lines: Vec<IceLogLine>, cursor: String },
     ProcessDetail(ProcDetail),
     FsPlaces { places: Vec<FsPlace> },
     FsListing(FsListing),
@@ -1871,6 +1895,39 @@ pub struct IceOverview {
     /// The software job (installing tools), if one runs or just ran.
     pub job: Option<SoftwareJob>,
     pub tool_version: String,
+    /// Node tool jobs, running or last finished, one per account and network.
+    pub jobs: Vec<IceJob>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceJob {
+    pub user: String,
+    pub network: String,
+    pub title: String,
+    pub args: Vec<String>,
+    pub running: bool,
+    pub ok: Option<bool>,
+    pub exit: Option<i32>,
+    /// Unix seconds.
+    pub started: i64,
+    pub steps: Vec<IceStep>,
+    pub log: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceStep {
+    pub title: String,
+    /// running | done | warn | failed
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceLogLine {
+    /// Unix milliseconds.
+    pub t: i64,
+    /// relay | forger | forger-first
+    pub role: String,
+    pub msg: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1903,6 +1960,9 @@ pub struct IceNode {
     pub validator_error: String,
     pub doctor: Option<IceDoctor>,
     pub forger_relays: Vec<String>,
+    /// ufw and the P2P port: open | closed | inactive (ufw off) | none (no ufw).
+    pub firewall: String,
+    pub p2p_port: u16,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

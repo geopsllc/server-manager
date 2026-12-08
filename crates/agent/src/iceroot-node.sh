@@ -570,6 +570,10 @@ check_chain() {
 }
 
 open_firewall() {
+    if [ "${ICEROOT_FIREWALL:-}" = skip ]; then
+        info "firewall left alone (ICEROOT_FIREWALL=skip): allow TCP $P2P_PORT (P2P) yourself; keep $API_PORT closed"
+        return
+    fi
     if ! command -v ufw >/dev/null 2>&1; then
         info "ufw not found: open TCP $P2P_PORT (P2P) in your firewall; keep $API_PORT closed"
         return
@@ -1271,7 +1275,7 @@ Manage:
   fix-perms                   reset config dirs to 0700 and key/config files to 0600
   doctor [ARGS]               heartwood doctor --network $NET [ARGS]
 
-Environment: ICEROOT_NETWORK, ICEROOT_NODE_PASS, ICEROOT_CONSENSUS_PASS, NO_COLOR
+Environment: ICEROOT_NETWORK, ICEROOT_NODE_PASS, ICEROOT_CONSENSUS_PASS, ICEROOT_FIREWALL=skip, NO_COLOR
 EOF
 }
 

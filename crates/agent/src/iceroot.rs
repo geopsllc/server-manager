@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use proto::{IceChain, IceDoctor, IceNode, IceOverview, IceUnit, IceValidator};
+use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceUnit, IceValidator};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -41,7 +41,6 @@ const COMMANDS: &[&str] = &[
     "forger-first-start",
     "forger-enable",
     "status",
-    "logs",
     "log-level",
     "start",
     "stop",
@@ -95,11 +94,17 @@ pub struct State {
     cpu: Mutex<HashMap<String, (Instant, u64)>>,
     slow: Mutex<HashMap<String, Slow>>,
     busy: Mutex<HashSet<String>>,
+    /// Job logs: <dir>/<user>-<network>.log.
+    jobs_dir: PathBuf,
+    firewall: Mutex<Option<(Instant, String)>>,
+    /// Preview: jobs that "run" for a while (key -> started, args).
+    pub mock_jobs: Mutex<HashMap<String, (Instant, i64, Vec<String>)>>,
 }
 
 impl State {
-    pub fn new(mock: bool) -> Self {
-        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default() }
+    pub fn new(mock: bool, state_dir: Option<&Path>) -> Self {
+        let jobs_dir = state_dir.map(|d| d.join("iceroot")).unwrap_or_else(|| std::env::temp_dir().join("server-manager-mock-iceroot"));
+        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), mock_jobs: Default::default() }
     }
 }
 
@@ -110,13 +115,6 @@ pub struct Account {
     pub gid: u32,
     pub home: PathBuf,
     shell: String,
-}
-
-impl Account {
-    /// For the preview, which runs no real tool.
-    pub fn mock(name: &str) -> Self {
-        Account { name: name.into(), uid: 1000, gid: 1000, home: "/".into(), shell: "/bin/bash".into() }
-    }
 }
 
 fn accounts() -> Vec<Account> {
@@ -217,7 +215,7 @@ async fn output(c: std::process::Command, timeout: Duration) -> Result<std::proc
 pub async fn overview(st: &'static State, sw: &'static software::State) -> IceOverview {
     let job = software::job(sw).filter(|j| j.title.contains("node tools"));
     if st.mock {
-        return crate::mock_iceroot::overview(job);
+        return crate::mock_iceroot::overview(st, job);
     }
     let mut o = IceOverview {
         networks: NETS.iter().map(|n| n.name.to_string()).collect(),
@@ -225,12 +223,54 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> IceOv
         missing_tools: missing_tools(),
         job,
         tool_version: tool_version(),
+        jobs: jobs(st).await,
         ..Default::default()
     };
+    let fw = firewall_status(st).await;
     for (a, n) in nodes_here() {
-        o.nodes.push(node(st, &a, n).await);
+        let mut nd = node(st, &a, n).await;
+        nd.p2p_port = n.p2p_port;
+        nd.firewall = port_state(&fw, n.p2p_port);
+        o.nodes.push(nd);
     }
     o
+}
+
+// ---------- firewall (read only) ----------
+
+/// `ufw status`, cached for a minute: "" when there is no ufw.
+async fn firewall_status(st: &State) -> String {
+    if let Some((t, s)) = st.firewall.lock().unwrap().clone() {
+        if t.elapsed() < Duration::from_secs(60) {
+            return s;
+        }
+    }
+    let s = if Path::new("/usr/sbin/ufw").exists() {
+        let mut c = std::process::Command::new("/usr/sbin/ufw");
+        c.arg("status");
+        output(c, Duration::from_secs(10)).await.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    *st.firewall.lock().unwrap() = Some((Instant::now(), s.clone()));
+    s
+}
+
+/// open | closed | inactive | none, for one TCP port.
+pub fn port_state(status: &str, port: u16) -> String {
+    if status.trim().is_empty() {
+        return "none".into();
+    }
+    if !status.lines().any(|l| l.trim() == "Status: active") {
+        return "inactive".into();
+    }
+    let open = status.lines().any(|l| {
+        let mut f = l.split_whitespace();
+        let to = f.next().unwrap_or("");
+        let action = f.next().unwrap_or("");
+        (to == port.to_string() || to == format!("{port}/tcp")) && action == "ALLOW"
+    });
+    if open { "open" } else { "closed" }.into()
 }
 
 fn tool_version() -> String {
@@ -739,29 +779,281 @@ pub async fn prepare(a: &Account, network: &str) -> Result<()> {
     Ok(())
 }
 
-/// The PTY command: the tool as the account, with its environment.
-pub fn command(a: &Account, network: &str, args: &[String], mock: bool) -> std::process::Command {
-    if mock {
-        let line = args.join(" ");
-        let mut c = std::process::Command::new("/bin/bash");
-        c.args([
-            "-c",
-            &format!(
-                "printf '\\033[1m(preview) iceroot-node --network {network} {line}\\033[0m\\n'; printf 'as {}; on a real server this runs the bundled node tool.\\n'; sleep 1; printf 'press Enter to close: '; read -r _",
-                a.name
-            ),
-        ]);
-        return c;
+// ---------- jobs ----------
+
+const TITLE_MARK: &str = "@@title ";
+const EXIT_MARK: &str = "@@exit ";
+
+fn safe(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+fn job_unit(user: &str, net: &str) -> String {
+    format!("sm-iceroot-{}-{}", safe(user), safe(net))
+}
+fn job_log(st: &State, user: &str, net: &str) -> PathBuf {
+    st.jobs_dir.join(format!("{}-{}.log", safe(user), safe(net)))
+}
+
+/// What each command is called on the page.
+pub fn title(args: &[String]) -> String {
+    let c = args.first().map(String::as_str).unwrap_or("");
+    let role = args.get(1).map(String::as_str).filter(|r| ["relay", "forger"].contains(r));
+    let what = |verb: &str| match role {
+        Some(r) => format!("{verb} the {r}"),
+        None => format!("{verb} the relay and forger"),
+    };
+    match c {
+        "check" => "Check the host".into(),
+        "install-relay" => "Install the relay".into(),
+        "install-forger-host" => "Set up a forger-only host".into(),
+        "node-id" => "Node id".into(),
+        "allow-forger" => "Allow a forger".into(),
+        "consensus-key" => "Create the consensus key".into(),
+        "keys" => "Keys".into(),
+        "configure-forger" => "Configure the forger".into(),
+        "forger-first-start" => "First start of the forger".into(),
+        "forger-enable" => "Enable the forger service".into(),
+        "status" => "Status".into(),
+        "log-level" => "Log level".into(),
+        "start" => what("Start"),
+        "stop" => what("Stop"),
+        "restart" => what("Restart"),
+        "upgrade" => "Upgrade Heartwood".into(),
+        "backup" => "Back up keys and config".into(),
+        "fix-perms" => "Fix permissions".into(),
+        "doctor" => "Doctor".into(),
+        other => other.into(),
     }
-    let mut c = std::process::Command::new(runuser());
-    c.args(["-u", &a.name, "--", "/usr/bin/env", "-i"])
-        .args(user_env(a, network))
-        .arg("TERM=xterm-256color")
-        .args(["/bin/bash", TOOL_PATH, "--network", network])
-        .args(args)
-        .current_dir(&a.home)
-        .env_clear();
-    c
+}
+
+async fn unit_running(unit: &str) -> bool {
+    let mut c = std::process::Command::new("/usr/bin/systemctl");
+    c.args(["is-active", "--quiet", unit]);
+    output(c, Duration::from_secs(5)).await.is_ok_and(|o| o.status.success())
+}
+
+/// Running or last finished jobs, from their log files.
+async fn jobs(st: &State) -> Vec<IceJob> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(&st.jobs_dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(stem) = name.strip_suffix(".log") else { continue };
+        let Some((user, net)) = stem.rsplit_once('-') else { continue };
+        let text = String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default()).to_string();
+        let started = e.metadata().ok().and_then(|m| m.created().or(m.modified()).ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let running = unit_running(&job_unit(user, net)).await;
+        out.push(parse_job(user, net, &text, running, started));
+    }
+    out
+}
+
+/// A job from its log: the title line, the tool's output (its "==> " lines are
+/// the steps) and the exit line.
+pub fn parse_job(user: &str, net: &str, text: &str, running: bool, started: i64) -> IceJob {
+    let clean = strip_ansi(text);
+    let mut j = IceJob { user: user.into(), network: net.into(), running, started, ..Default::default() };
+    let mut log = vec![];
+    for l in clean.lines() {
+        if let Some(t) = l.strip_prefix(TITLE_MARK) {
+            let mut parts = t.split('\t');
+            j.title = parts.next().unwrap_or("").to_string();
+            j.args = parts.map(str::to_string).collect();
+            continue;
+        }
+        if let Some(c) = l.strip_prefix(EXIT_MARK) {
+            j.exit = c.trim().parse().ok();
+            continue;
+        }
+        if let Some(step) = l.strip_prefix("==> ") {
+            if let Some(last) = j.steps.last_mut() {
+                if last.state == "running" {
+                    last.state = "done".into();
+                }
+            }
+            j.steps.push(IceStep { title: step.trim().to_string(), state: "running".into() });
+        } else if l.starts_with("warning:") {
+            if let Some(last) = j.steps.last_mut() {
+                last.state = "warn".into();
+            }
+        }
+        log.push(l.to_string());
+    }
+    let ended = j.exit.is_some() || !running;
+    if ended {
+        j.running = false;
+        let ok = j.exit == Some(0);
+        j.ok = Some(ok);
+        for s in j.steps.iter_mut() {
+            if s.state == "running" {
+                s.state = if ok { "done" } else { "failed" }.into();
+            }
+        }
+        if !ok && j.steps.last().is_some_and(|s| s.state != "failed") {
+            if let Some(s) = j.steps.last_mut() {
+                s.state = "failed".into();
+            }
+        }
+        if j.exit.is_none() {
+            log.push("The job stopped before it finished.".into());
+        }
+    }
+    let skip = log.len().saturating_sub(500);
+    j.log = log.split_off(skip);
+    j
+}
+
+/// Start one of the tool's commands as the account, as its own systemd unit (it
+/// keeps going if the agent restarts), answering yes to its questions: the page
+/// asked them first. The firewall is never touched.
+pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<String>, passphrase: Option<String>, pass_kind: &str) -> Result<String> {
+    check_args(&args)?;
+    let n = net(network).with_context(|| format!("unknown network {network}"))?;
+    let title = title(&args);
+    if st.mock {
+        return crate::mock_iceroot::start_job(st, user, network, args, &title);
+    }
+    let a = account(user)?;
+    let unit = job_unit(&a.name, n.name);
+    if unit_running(&unit).await {
+        bail!("another job is still running for {} on {}", a.name, n.name);
+    }
+    prepare(&a, n.name).await?;
+    if let Some(p) = passphrase.filter(|p| !p.is_empty()) {
+        write_passphrase(&a, n.name, pass_kind, &p)?;
+    }
+    std::fs::create_dir_all(&st.jobs_dir)?;
+    std::fs::set_permissions(&st.jobs_dir, std::fs::Permissions::from_mode(0o700))?;
+    let log = job_log(st, &a.name, n.name);
+    let _ = std::fs::remove_file(&log);
+    let head = std::iter::once(title.clone()).chain(args.iter().cloned()).collect::<Vec<_>>().join("\t");
+    let mut cmd: Vec<String> = vec![
+        format!("--unit={unit}"),
+        "--collect".into(),
+        "--quiet".into(),
+        format!("--description=Server Manager: iceroot-node {} for {}", args.join(" "), a.name),
+        "--property=Type=exec".into(),
+        format!("--uid={}", a.uid),
+        format!("--gid={}", a.gid),
+        format!("--working-directory={}", a.home.display()),
+        format!("--property=StandardOutput=truncate:{}", log.display()),
+        "--property=StandardError=inherit".into(),
+    ];
+    for e in user_env(&a, n.name).into_iter().chain(["NO_COLOR=1".into(), "TERM=dumb".into(), "ICEROOT_FIREWALL=skip".into()]) {
+        cmd.push(format!("--setenv={e}"));
+    }
+    cmd.extend([
+        "--".into(),
+        "/bin/bash".into(),
+        "-c".into(),
+        format!("printf '{TITLE_MARK}%s\\n' \"$1\"; shift; /bin/bash {TOOL_PATH} --network {} --yes \"$@\" < /dev/null 2>&1; echo \"{EXIT_MARK}$?\"", n.name),
+        "iceroot-job".into(),
+        head,
+    ]);
+    cmd.extend(args.iter().cloned());
+    let mut c = std::process::Command::new("/usr/bin/systemd-run");
+    c.args(&cmd);
+    let o = output(c, Duration::from_secs(20)).await?;
+    if !o.status.success() {
+        bail!("couldn't start the job: {}", String::from_utf8_lossy(&o.stderr).trim());
+    }
+    invalidate(st, &a.name, n.name);
+    Ok(format!("{title}…"))
+}
+
+/// A passphrase the user typed, at the path the tool uses for that key (it then
+/// takes the file as it is). Never overwrites one.
+fn write_passphrase(a: &Account, net: &str, kind: &str, pass: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !["node", "consensus"].contains(&kind) {
+        bail!("unknown passphrase kind");
+    }
+    if pass.chars().count() < 12 || pass.contains(['\n', '\r']) {
+        bail!("the passphrase needs 12 characters or more, on one line");
+    }
+    let docs = a.home.join(format!("heartwood-{kind}.pass"));
+    let mine = a.home.join(format!("heartwood-{net}-{kind}.pass"));
+    if mine.exists() || (net == "testnet" && docs.exists()) {
+        bail!("a {kind} passphrase file already exists; the tool uses that one");
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&mine).with_context(|| format!("writing {}", mine.display()))?;
+    f.write_all(format!("{pass}\n").as_bytes())?;
+    std::os::unix::fs::chown(&mine, Some(a.uid), Some(a.gid))?;
+    Ok(())
+}
+
+pub async fn cancel_job(st: &State, user: &str, network: &str) -> Result<String> {
+    if st.mock {
+        st.mock_jobs.lock().unwrap().remove(&format!("{user}/{network}"));
+        return Ok("Stopped".into());
+    }
+    let unit = job_unit(user, network);
+    if !unit_running(&unit).await {
+        bail!("no job is running");
+    }
+    let mut c = std::process::Command::new("/usr/bin/systemctl");
+    c.args(["stop", &unit]);
+    let o = output(c, Duration::from_secs(60)).await?;
+    if !o.status.success() {
+        bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok("Stopped the job".into())
+}
+
+pub async fn dismiss_job(st: &State, user: &str, network: &str) -> Result<String> {
+    if st.mock {
+        st.mock_jobs.lock().unwrap().remove(&format!("{user}/{network}"));
+        return Ok("Dismissed".into());
+    }
+    if unit_running(&job_unit(user, network)).await {
+        bail!("the job is still running");
+    }
+    let _ = std::fs::remove_file(job_log(st, user, network));
+    Ok("Dismissed".into())
+}
+
+// ---------- service logs ----------
+
+/// The node's units' journal lines, read as root from the system journal (the
+/// account's own journal is part of it).
+pub async fn logs(st: &State, user: &str, network: &str, roles: &[String], cursor: &str, lines: u32) -> Result<(Vec<IceLogLine>, String)> {
+    let n = net(network).with_context(|| format!("unknown network {network}"))?;
+    let roles: Vec<&str> = if roles.is_empty() { ROLES.to_vec() } else { ROLES.iter().copied().filter(|r| roles.iter().any(|x| x == r)).collect() };
+    if st.mock {
+        return Ok(crate::mock_iceroot::logs(&roles, cursor, lines));
+    }
+    let a = account(user)?;
+    let mut c = std::process::Command::new("/usr/bin/journalctl");
+    c.args(["--no-pager", "-o", "json", "-n", &lines.clamp(1, 2000).to_string()]);
+    if !cursor.is_empty() {
+        if !cursor.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-".contains(&b)) || cursor.len() > 512 {
+            bail!("bad cursor");
+        }
+        c.arg(format!("--after-cursor={cursor}"));
+    }
+    c.arg(format!("_UID={}", a.uid));
+    for r in &roles {
+        c.arg(format!("_SYSTEMD_USER_UNIT={}", unit_name(n.name, r)));
+    }
+    let o = output(c, Duration::from_secs(15)).await?;
+    let mut out = vec![];
+    let mut last = cursor.to_string();
+    for l in String::from_utf8_lossy(&o.stdout).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        if let Some(c) = v["__CURSOR"].as_str() {
+            last = c.to_string();
+        }
+        let msg = match &v["MESSAGE"] {
+            Value::String(s) => s.clone(),
+            Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect::<Vec<_>>()).to_string(),
+            _ => continue,
+        };
+        let unit = v["_SYSTEMD_USER_UNIT"].as_str().unwrap_or("");
+        let role = ROLES.iter().find(|r| unit_name(n.name, r) == unit).copied().unwrap_or("");
+        let t = v["__REALTIME_TIMESTAMP"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) / 1000;
+        out.push(IceLogLine { t, role: role.into(), msg: strip_ansi(&msg) });
+    }
+    Ok((out, last))
 }
 
 pub async fn install_tools(sw: &'static software::State) -> Result<String> {
@@ -837,6 +1129,43 @@ mod tests {
         let d = parse_doctor("\x1b[33mWARN\x1b[0m keys.stray: validators.json unused\nOK  api\nSummary: 12 ok, 1 warn, 0 fail\n", 1);
         assert_eq!(d.summary, "12 ok, 1 warn, 0 fail");
         assert_eq!(d.lines, ["WARN keys.stray: validators.json unused"]);
+    }
+
+    #[test]
+    fn job_log_parse() {
+        let log = "@@title Install the relay\tinstall-relay\n==> Release\n    ok verified\n==> Join bundle\nwarning: slow mirror\n==> Seeds\n";
+        let j = parse_job("ice", "testnet", log, true, 5);
+        assert_eq!(j.title, "Install the relay");
+        assert_eq!(j.args, ["install-relay"]);
+        assert!(j.running && j.ok.is_none());
+        let st: Vec<&str> = j.steps.iter().map(|s| s.state.as_str()).collect();
+        assert_eq!(st, ["done", "warn", "running"]);
+        let done = parse_job("ice", "testnet", &format!("{log}    ok seeds\n@@exit 0\n"), false, 5);
+        assert_eq!(done.ok, Some(true));
+        assert_eq!(done.steps.last().unwrap().state, "done");
+        let failed = parse_job("ice", "testnet", &format!("{log}error: no network\n@@exit 1\n"), false, 5);
+        assert_eq!((failed.ok, failed.exit), (Some(false), Some(1)));
+        assert_eq!(failed.steps.last().unwrap().state, "failed");
+        let killed = parse_job("ice", "testnet", log, false, 5);
+        assert_eq!(killed.ok, Some(false));
+        assert!(killed.log.last().unwrap().contains("stopped before"));
+    }
+
+    #[test]
+    fn firewall_port() {
+        let st = "Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n17668/tcp                  ALLOW       Anywhere\n";
+        assert_eq!(port_state(st, 17668), "open");
+        assert_eq!(port_state(st, 17669), "closed");
+        assert_eq!(port_state("Status: inactive\n", 17668), "inactive");
+        assert_eq!(port_state("", 17668), "none");
+    }
+
+    #[test]
+    fn titles() {
+        let t = |v: &[&str]| title(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&["restart", "relay"]), "Restart the relay");
+        assert_eq!(t(&["stop", "all"]), "Stop the relay and forger");
+        assert_eq!(t(&["install-relay"]), "Install the relay");
     }
 
     #[test]

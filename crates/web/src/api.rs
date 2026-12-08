@@ -148,7 +148,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/processes", get(processes))
         .route("/api/iceroot", get(ice_overview))
         .route("/api/iceroot/tools", post(ice_tools))
-        .route("/api/iceroot/terminal", get(ice_terminal_ws))
+        .route("/api/iceroot/job", post(ice_job))
+        .route("/api/iceroot/cancel", post(ice_cancel))
+        .route("/api/iceroot/dismiss", post(ice_dismiss))
+        .route("/api/iceroot/logs", get(ice_logs))
         .route("/api/processes/{pid}", get(process_detail))
         .route("/api/processes/{pid}/signal", post(process_signal))
         .route("/api/processes/unit/signal", post(unit_signal))
@@ -1587,30 +1590,52 @@ async fn ice_tools(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<
 }
 
 #[derive(Deserialize)]
-struct IceTermQuery {
+struct IceJobBody {
     user: String,
     network: String,
-    /// The node tool's command line as a JSON array of strings.
-    args: String,
-    cols: Option<u16>,
-    rows: Option<u16>,
+    args: Vec<String>,
+    #[serde(default)]
+    passphrase: Option<proto::Secret>,
+    #[serde(default)]
+    pass_kind: String,
 }
 
-/// The node tool in a terminal; same protocol as the host terminal.
-async fn ice_terminal_ws(
-    State(app): State<Arc<App>>,
-    uri: Uri,
-    headers: HeaderMap,
-    Authed(s): Authed,
-    Query(q): Query<IceTermQuery>,
-    ws: WebSocketUpgrade,
-) -> ApiResult<Response> {
-    if !same_origin(&headers, &uri) {
-        return Err(ApiError(StatusCode::FORBIDDEN, ErrorCode::Forbidden, "bad origin".into()));
+async fn ice_job(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceJobBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::IceJob { session: s.token, user: b.user, network: b.network, args: b.args, passphrase: b.passphrase, pass_kind: b.pass_kind }).await
+}
+
+#[derive(Deserialize)]
+struct IceNodeBody {
+    user: String,
+    network: String,
+}
+
+async fn ice_cancel(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceNodeBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::IceCancel { session: s.token, user: b.user, network: b.network }).await
+}
+
+async fn ice_dismiss(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceNodeBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::IceDismiss { session: s.token, user: b.user, network: b.network }).await
+}
+
+#[derive(Deserialize)]
+struct IceLogsQuery {
+    user: String,
+    network: String,
+    /// Comma-separated roles; empty for all.
+    #[serde(default)]
+    roles: String,
+    #[serde(default)]
+    cursor: String,
+    lines: Option<u32>,
+}
+
+async fn ice_logs(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<IceLogsQuery>) -> ApiResult<Json<serde_json::Value>> {
+    let roles = q.roles.split(',').map(str::trim).filter(|r| !r.is_empty()).map(String::from).take(8).collect();
+    match call(&app, Request::IceLogs { session: s.token, user: q.user, network: q.network, roles, cursor: q.cursor, lines: q.lines.unwrap_or(300) }).await? {
+        AgentResp::IceLogs { lines, cursor } => Ok(Json(json!({ "lines": lines, "cursor": cursor }))),
+        _ => Err(unexpected()),
     }
-    let args: Vec<String> = serde_json::from_str(&q.args).map_err(|_| ApiError(StatusCode::BAD_REQUEST, ErrorCode::Invalid, "bad command line".into()))?;
-    let req = Request::IceRun { session: s.token, user: q.user, network: q.network, args, cols: q.cols.unwrap_or(80), rows: q.rows.unwrap_or(24) };
-    Ok(ws.on_upgrade(move |socket| terminal_bridge(app, socket, req)))
 }
 
 async fn processes(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

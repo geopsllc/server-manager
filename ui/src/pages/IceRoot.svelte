@@ -1,13 +1,15 @@
 <script lang="ts">
   /** Heartwood (IceRoot) nodes on this server: live status, and the bundled node
-   * tool's commands, run as the node's account in a terminal. */
+   * tool's commands, asked as dialogs and run as jobs under the node's account. */
   import { onMount } from 'svelte';
   import { api, ApiError, post } from '../lib/api';
   import Card from '../lib/Card.svelte';
   import Icon from '../lib/Icon.svelte';
-  import ContainerTerminal from '../lib/ContainerTerminal.svelte';
+  import IceAction, { type IceKind, type IceTarget } from '../lib/IceAction.svelte';
+  import IceJobCard from '../lib/IceJob.svelte';
+  import IceLogs from '../lib/IceLogs.svelte';
   import { bytes, duration } from '../lib/format';
-  import type { IceNode, IceOverview, Me } from '../lib/types';
+  import type { IceJob, IceNode, IceOverview, Me } from '../lib/types';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -16,31 +18,14 @@
   let err = $state('');
   let toast = $state<{ cls: string; text: string } | null>(null);
   let nowS = $state(Math.floor(Date.now() / 1000));
-  // The node tool running in the terminal panel.
-  let term = $state<{ user: string; network: string; args: string[]; key: number } | null>(null);
-
-  // Setup form.
-  let setupUser = $state('');
-  let setupNet = $state('testnet');
-  let showSetup = $state(false);
-
-  // Per-node form inputs (keyed by user/network).
-  let roleSel = $state<Record<string, string>>({});
-  let logSel = $state<Record<string, string>>({});
-  let address = $state<Record<string, string>>({});
-  let relays = $state<Record<string, string>>({});
-  let forgerIp = $state<Record<string, string>>({});
-  let tag = $state<Record<string, string>>({});
-  let backupDb = $state<Record<string, boolean>>({});
-  let level = $state<Record<string, string>>({});
-  let levelWhere = $state<Record<string, string>>({});
+  let dlg = $state<{ kind: IceKind; node: IceTarget | null; service?: 'start' | 'stop' | 'restart' } | null>(null);
+  let logsFor = $state<{ user: string; network: string } | null>(null);
 
   const load = () =>
     api<IceOverview>('/iceroot')
       .then((o) => {
         ov = o;
         err = '';
-        if (!setupUser) setupUser = o.accounts[0] ?? '';
       })
       .catch((e) => (err = e instanceof ApiError ? e.message : String(e)));
 
@@ -48,11 +33,14 @@
     load();
     let t: ReturnType<typeof setTimeout>;
     const tick = () => {
-      t = setTimeout(() => {
-        nowS = Math.floor(Date.now() / 1000);
-        if (document.visibilityState === 'visible') load().finally(tick);
-        else tick();
-      }, ov?.job?.running ? 1500 : 3000);
+      t = setTimeout(
+        () => {
+          nowS = Math.floor(Date.now() / 1000);
+          if (document.visibilityState === 'visible') load().finally(tick);
+          else tick();
+        },
+        ov?.job?.running || ov?.jobs.some((j) => j.running) ? 1200 : 3000,
+      );
     };
     tick();
     return () => clearTimeout(t);
@@ -63,22 +51,33 @@
     setTimeout(() => (toast = null), cls === 'bad' ? 8000 : 4000);
   }
 
-  const key = (n: IceNode) => `${n.user}/${n.network}`;
+  const key = (n: { user: string; network: string }) => `${n.user}/${n.network}`;
+  const jobOf = (n: IceNode): IceJob | undefined => ov?.jobs.find((j) => key(j) === key(n));
+  const busy = (n: IceNode) => !!jobOf(n)?.running;
+  /** Jobs for an account and network with no node yet (an install). */
+  let looseJobs = $derived(ov ? ov.jobs.filter((j) => !ov!.nodes.some((n) => key(n) === key(j))) : []);
+  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall });
 
-  function run(user: string, network: string, args: string[], sure?: string) {
-    if (sure && !confirm(sure)) return;
-    term = { user, network, args, key: Date.now() };
+  function open(kind: IceKind, n: IceNode | null, service?: 'start' | 'stop' | 'restart') {
+    dlg = { kind, node: n ? target(n) : null, service };
   }
-  const runOn = (n: IceNode, args: string[], sure?: string) => run(n.user, n.network, args, sure);
 
-  function closeTerm() {
-    term = null;
+  /** Commands with nothing to ask: straight to a job. */
+  async function quick(n: IceNode, args: string[]) {
+    try {
+      const r = await post<{ message?: string }>('/iceroot/job', { user: n.user, network: n.network, args });
+      if (r?.message) flash('ok', r.message);
+    } catch (e) {
+      flash('bad', e instanceof ApiError ? e.message : String(e));
+    } finally {
+      load();
+    }
+  }
+
+  function started(msg: string) {
+    flash('ok', msg);
     load();
   }
-
-  let termPath = $derived(
-    term ? `/api/iceroot/terminal?user=${encodeURIComponent(term.user)}&network=${encodeURIComponent(term.network)}&args=${encodeURIComponent(JSON.stringify(term.args))}` : '',
-  );
 
   async function installTools() {
     try {
@@ -90,6 +89,13 @@
       load();
     }
   }
+
+  const fw: Record<string, { cls: string; text: string }> = {
+    open: { cls: 'ok', text: 'open in ufw' },
+    closed: { cls: 'warn', text: 'closed in ufw' },
+    inactive: { cls: '', text: 'ufw off' },
+    none: { cls: '', text: 'no ufw' },
+  };
 
   // ---- display helpers ----
   const unitOf = (n: IceNode, role: string) => n.units.find((u) => u.role === role);
@@ -139,28 +145,6 @@
     return { cls: 'ok', text: 'Healthy' };
   }
 
-  function configureForger(n: IceNode) {
-    const a = (address[key(n)] ?? n.address).trim();
-    if (!a) return flash('bad', 'Enter the validator address (tice1…).');
-    const args = ['configure-forger', '--address', a];
-    for (const r of (relays[key(n)] ?? '').split(/[\s;]+/).filter(Boolean)) args.push('--relay', r);
-    runOn(n, args);
-  }
-  function upgrade(n: IceNode) {
-    const args = ['upgrade'];
-    const t = (tag[key(n)] ?? '').trim();
-    if (t) args.push('--tag', t);
-    if (backupDb[key(n)]) args.push('--backup-db');
-    runOn(n, args, `Upgrade Heartwood for ${n.user}? The forger and relay stop while the binary is replaced.`);
-  }
-  function setLevel(n: IceNode) {
-    const args = ['log-level'];
-    const l = level[key(n)] ?? '';
-    if (l) args.push(l);
-    const w = levelWhere[key(n)] ?? '';
-    if (l && w) args.push(w);
-    runOn(n, args);
-  }
 </script>
 
 <div class="page">
@@ -172,7 +156,7 @@
       </p>
     </div>
     {#if admin && ov?.nodes.length}
-      <button onclick={() => (showSetup = !showSetup)}>{showSetup ? 'Close' : 'Add a node…'}</button>
+      <button onclick={() => open('install', null)}>Add a node…</button>
     {/if}
   </div>
 
@@ -199,30 +183,20 @@
       </div>
     {/if}
 
-    {#if !ov.nodes.length || showSetup}
+    {#if looseJobs.length}
+      <div class="jobs">
+        {#each looseJobs as j (key(j))}<IceJobCard job={j} now={nowS} onchange={(m) => (m && flash(m.cls, m.text), load())} />{/each}
+      </div>
+    {/if}
+
+    {#if !ov.nodes.length}
       <div class="grid">
-        <Card title={ov.nodes.length ? 'Add a node' : 'No node on this server yet'} icon="snow" span={12}>
+        <Card title="No node on this server yet" icon="snow" span={12}>
           <p class="muted small">
-            The node tool runs as the account you pick (never as root), in a terminal here, so you can answer its questions. It installs a verified Heartwood release into that account, creates the node key and its passphrase file, a systemd user service, lingering, and opens the P2P port in ufw if you agree.
+            Add a Heartwood relay, or a forger-only host, under a regular account. The node tool runs as that account (never as root): it installs a verified release, the config, the node key with its passphrase file and a systemd user service, and you follow its progress here.
           </p>
-          <div class="form">
-            <label>
-              Account
-              <select bind:value={setupUser}>
-                {#each ov.accounts as a}<option value={a}>{a}</option>{/each}
-              </select>
-            </label>
-            <label>
-              Network
-              <select bind:value={setupNet}>
-                {#each ov.networks as n}<option value={n}>{n}</option>{/each}
-              </select>
-            </label>
-            <div class="btns">
-              <button disabled={!setupUser} onclick={() => run(setupUser, setupNet, ['check'])}>Check this host</button>
-              <button class="primary" disabled={!setupUser || ov.missing_tools.length > 0} onclick={() => run(setupUser, setupNet, ['install-relay'])}>Install relay</button>
-              <button disabled={!setupUser || ov.missing_tools.length > 0} onclick={() => run(setupUser, setupNet, ['install-forger-host'])} title="Split setup: only the binary and config, for a forger whose relays run elsewhere">Install forger-only host</button>
-            </div>
+          <div class="btns">
+            <button class="primary" disabled={!ov.accounts.length || ov.missing_tools.length > 0} onclick={() => open('install', null)}>Add a node…</button>
           </div>
           {#if !ov.accounts.length}<p class="bad-text small">No regular account with a login shell: create one on the Users page first.</p>{/if}
         </Card>
@@ -242,6 +216,10 @@
           {#if !n.linger}<span class="pill warn" title="Without lingering, the account's services stop when it logs out">no linger</span>{/if}
         </div>
 
+        {#if jobOf(n)}
+          <div class="jobs"><IceJobCard job={jobOf(n)!} now={nowS} onchange={(m) => (m && flash(m.cls, m.text), load())} /></div>
+        {/if}
+
         <div class="grid">
           {#if relayRole(n)}
             <Card title="Relay" icon="server" span={3}>
@@ -250,7 +228,13 @@
                 {#if ru?.active === 'active'}<dt>Up</dt><dd>{since(ru.since)}</dd>{:else if ru?.since}<dt>Since</dt><dd>{since(ru.since)} ago</dd>{/if}
                 {#if ru}<dt>Restarts</dt><dd class:warn-text={ru.restarts > 0}>{ru.restarts}</dd><dt>At boot</dt><dd>{ru.enabled || '—'}</dd>{/if}
                 <dt>Peers</dt><dd>{n.peers_in} in · {n.peers_out} out</dd>
+                {#if n.p2p_port}
+                  {@const f = fw[n.firewall] ?? fw.none}
+                  <dt>P2P port</dt>
+                  <dd title={n.firewall === 'closed' ? `Other nodes can't reach the relay. Open it with: sudo ufw allow ${n.p2p_port}/tcp` : ''}>{n.p2p_port}/tcp · <span class="{f.cls}-text">{f.text}</span></dd>
+                {/if}
               </dl>
+              {#if n.firewall === 'closed'}<p class="small warn-text fwhint">Open it: <code>sudo ufw allow {n.p2p_port}/tcp</code></p>{/if}
             </Card>
             <Card title="Sync" icon="refresh" span={3}>
               {#if n.chain}
@@ -323,7 +307,7 @@
           </Card>
 
           <Card title="Doctor" icon="activity" span={6}>
-            {#snippet extra()}<button class="ghost sm" onclick={() => runOn(n, ['doctor'])}>Run now</button>{/snippet}
+            {#snippet extra()}<button class="ghost sm" disabled={busy(n)} onclick={() => quick(n, ['doctor'])}>Run now</button>{/snippet}
             {#if n.doctor}
               <div class="vhead"><span class="pill {doctorCls(n.doctor.code)}">{doctorText(n.doctor.code)}</span><span class="muted small">{n.doctor.summary}</span><span class="faint small">· {since(n.doctor.at)} ago</span></div>
               {#if n.doctor.lines.length}
@@ -335,53 +319,36 @@
           </Card>
 
           <Card title="Manage" icon="services" span={12}>
+            {#snippet extra()}{#if busy(n)}<span class="faint small">A job is running; its card is above.</span>{/if}{/snippet}
             <div class="groups">
               <div class="group">
                 <h3>Services</h3>
                 <div class="row">
-                  <select bind:value={roleSel[key(n)]}>
-                    <option value="all">relay + forger</option>
-                    <option value="relay">relay</option>
-                    <option value="forger">forger</option>
-                  </select>
-                  <button onclick={() => runOn(n, ['start', roleSel[key(n)] ?? 'all'])}>Start</button>
-                  <button onclick={() => runOn(n, ['restart', roleSel[key(n)] ?? 'all'], `Restart the ${roleSel[key(n)] === 'all' || !roleSel[key(n)] ? 'relay and forger' : roleSel[key(n)]} of ${n.user}?`)}>Restart</button>
-                  <button class="danger" onclick={() => runOn(n, ['stop', roleSel[key(n)] ?? 'all'], `Stop the ${roleSel[key(n)] === 'all' || !roleSel[key(n)] ? 'relay and forger' : roleSel[key(n)]} of ${n.user}? A stopped forger misses its slots.`)}>Stop</button>
+                  <button disabled={busy(n)} onclick={() => open('service', n, 'start')}>Start…</button>
+                  <button disabled={busy(n)} onclick={() => open('service', n, 'restart')}>Restart…</button>
+                  <button class="danger" disabled={busy(n)} onclick={() => open('service', n, 'stop')}>Stop…</button>
                 </div>
                 <div class="row">
-                  <select bind:value={logSel[key(n)]}>
-                    <option value="">all logs</option>
-                    <option value="relay">relay</option>
-                    <option value="forger">forger</option>
-                    <option value="first">first start</option>
-                  </select>
-                  <button onclick={() => runOn(n, ['logs', ...(logSel[key(n)] ? [logSel[key(n)]] : [])])}>Follow logs</button>
-                  <button onclick={() => runOn(n, ['status'])}>Status</button>
+                  <button class="primary" onclick={() => (logsFor = { user: n.user, network: n.network })}><Icon name="activity" size={14} /> Logs</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
                 </div>
               </div>
 
               <div class="group">
                 <h3>Validator</h3>
                 <div class="row">
-                  <button disabled={n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : ''} onclick={() => runOn(n, ['consensus-key'])}>Create consensus key</button>
-                  <button onclick={() => runOn(n, ['keys'])}>Show keys</button>
-                  {#if relayRole(n)}<button onclick={() => runOn(n, ['node-id'])}>Node id</button>{/if}
+                  <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : ''} onclick={() => open('consensus', n)}>Create consensus key…</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['keys'])}>Show keys</button>
+                  {#if relayRole(n)}<button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>{/if}
                 </div>
                 <div class="row">
-                  <input class="mono grow" placeholder="tice1… validator address" value={address[key(n)] ?? n.address} oninput={(e) => (address[key(n)] = e.currentTarget.value)} spellcheck="false" />
-                </div>
-                <div class="row">
-                  <input class="mono grow" placeholder="relays IP,PORT,NODE_ID (blank = this box)" bind:value={relays[key(n)]} spellcheck="false" />
-                  <button onclick={() => configureForger(n)}>Configure forger</button>
-                </div>
-                <div class="row">
-                  <button disabled={!n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger service' : 'Once, for a validator that has never signed'} onclick={() => runOn(n, ['forger-first-start'])}>First start</button>
-                  <button disabled={!n.forger_config || n.signing_record === 'none'} onclick={() => runOn(n, ['forger-enable'])}>Enable forger service</button>
+                  <button disabled={busy(n) || !n.consensus_key} title={n.consensus_key ? '' : 'Create the consensus key first'} onclick={() => open('configure', n)}>Configure forger…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger service' : 'Once, for a validator that has never signed'} onclick={() => open('first', n)}>First start…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'After the first start has signed' : ''} onclick={() => open('enable', n)}>Enable forger service…</button>
                 </div>
                 {#if relayRole(n)}
                   <div class="row">
-                    <input class="mono grow" placeholder="forger IP (split hosts)" bind:value={forgerIp[key(n)]} spellcheck="false" />
-                    <button disabled={!forgerIp[key(n)]?.trim()} onclick={() => runOn(n, ['allow-forger', forgerIp[key(n)].trim()])}>Allow forger</button>
+                    <button disabled={busy(n)} title="Split hosts: let a forger on another host use this relay" onclick={() => open('allow', n)}>Allow a forger…</button>
                   </div>
                 {/if}
               </div>
@@ -389,26 +356,14 @@
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="row">
-                  <input class="mono grow" placeholder="tag (blank = newest)" bind:value={tag[key(n)]} spellcheck="false" />
-                  <label class="check"><input type="checkbox" bind:checked={backupDb[key(n)]} /> copy DB</label>
-                  <button onclick={() => upgrade(n)}>Upgrade</button>
+                  <button disabled={busy(n)} onclick={() => open('upgrade', n)}>Upgrade…</button>
+                  <button disabled={busy(n)} onclick={() => open('level', n)}>Log level…</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['log-level'])} title="Show the console and log file levels">Show levels</button>
                 </div>
                 <div class="row">
-                  <select bind:value={level[key(n)]}>
-                    <option value="">show levels</option>
-                    {#each ['debug', 'info', 'notice', 'warning', 'error', 'critical'] as l}<option value={l}>{l}</option>{/each}
-                  </select>
-                  <select bind:value={levelWhere[key(n)]} disabled={!level[key(n)]}>
-                    <option value="">console</option>
-                    <option value="--file">log file</option>
-                    <option value="--all">both</option>
-                  </select>
-                  <button onclick={() => setLevel(n)}>Log level</button>
-                </div>
-                <div class="row">
-                  <button onclick={() => runOn(n, ['backup'])}>Back up keys + config</button>
-                  <button onclick={() => runOn(n, ['fix-perms'])}>Fix permissions</button>
-                  <button onclick={() => runOn(n, ['check'])}>Check host</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['backup'])} title="Keys and config, 0600, into ~/heartwood-backups. Passphrase files and the signing record are left out.">Back up keys + config</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['fix-perms'])}>Fix permissions</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                 </div>
               </div>
             </div>
@@ -419,18 +374,12 @@
   {/if}
 </div>
 
-{#if term}
-  <div class="backdrop" role="presentation">
-    <div class="term">
-      <div class="term-head">
-        <span class="mono small"><span class="faint">{term.user}$</span> iceroot-node {term.args.join(' ')}</span>
-        <button class="ghost sm" onclick={closeTerm}><Icon name="x" size={15} /> Close</button>
-      </div>
-      {#key term.key}
-        <div class="term-body"><ContainerTerminal name={term.user} path={termPath} what="command" /></div>
-      {/key}
-    </div>
-  </div>
+{#if dlg && ov}
+  <IceAction kind={dlg.kind} node={dlg.node} service={dlg.service} accounts={ov.accounts} networks={ov.networks} onclose={() => (dlg = null)} onstarted={started} />
+{/if}
+
+{#if logsFor}
+  <IceLogs user={logsFor.user} network={logsFor.network} onclose={() => (logsFor = null)} />
 {/if}
 
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
@@ -440,6 +389,7 @@
   @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span 6 !important; } }
   @media (max-width: 700px) { .grid > :global(.card) { grid-column: span 12 !important; } }
   .node { margin-bottom: 22px; }
+  .jobs { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
   .node-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 12px; }
   .node-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; }
   .node-head h2 :global(svg) { color: var(--accent); }
@@ -460,24 +410,18 @@
   .bad-text { color: var(--bad); }
   .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; max-height: 220px; overflow: auto; white-space: pre-wrap; color: var(--muted); }
   .log .cmd { color: var(--accent); }
-  .form { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
-  .form label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); }
-  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .fwhint { margin: 8px 0 0; }
+  code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 5px; user-select: all; color: var(--text); }
   .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
   @media (max-width: 1100px) { .groups { grid-template-columns: 1fr; } }
   .group h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
   .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
-  .grow { flex: 1; min-width: 140px; }
-  .check { display: flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
   .banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 12px; border-radius: var(--radius-sm); background: var(--accent-dim); font-size: 13px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
   .banner :global(svg) { color: var(--accent); flex: none; }
   .banner span { flex: 1; }
   .banner.bad { background: var(--bad-dim); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
   .banner.bad :global(svg) { color: var(--bad); }
-  .backdrop { position: fixed; inset: 0; background: rgba(8, 9, 11, 0.6); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 50; }
-  .term { width: min(1100px, calc(100vw - 40px)); height: min(680px, calc(100vh - 60px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
-  .term-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
-  .term-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-strong); z-index: 60; max-width: min(720px, 90vw); }
   .toast.ok { color: var(--ok); }
   .toast.bad { color: var(--bad); }

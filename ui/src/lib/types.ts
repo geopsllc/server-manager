@@ -913,6 +913,34 @@ export interface IceNode {
   validator_error: string;
   doctor: IceDoctor | null;
   forger_relays: string[];
+  /** P2P port in ufw: open | closed | inactive | none. */
+  firewall: string;
+  p2p_port: number;
+}
+
+export interface IceStep {
+  title: string;
+  /** running | done | warn | failed */
+  state: string;
+}
+
+export interface IceJob {
+  user: string;
+  network: string;
+  title: string;
+  args: string[];
+  running: boolean;
+  ok: boolean | null;
+  exit: number | null;
+  started: number;
+  steps: IceStep[];
+  log: string[];
+}
+
+export interface IceLogLine {
+  t: number;
+  role: string;
+  msg: string;
 }
 
 export interface IceOverview {
@@ -922,4 +950,5 @@ export interface IceOverview {
   nodes: IceNode[];
   job: SoftwareJob | null;
   tool_version: string;
+  jobs: IceJob[];
 }

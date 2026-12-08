@@ -163,7 +163,7 @@ async fn main() -> Result<()> {
         users: users::State::new(args.mock),
         incus: Box::leak(Box::new(incus::State::new(args.mock, state_dir))),
         procs: procs::State::new(args.mock),
-        iceroot: Box::leak(Box::new(iceroot::State::new(args.mock))),
+        iceroot: Box::leak(Box::new(iceroot::State::new(args.mock, state_dir))),
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
         security: security::State::new(),
         fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
@@ -363,21 +363,6 @@ async fn host_shell(agent: &Agent, session: &str, cols: u16, rows: u16) -> Resul
     }
     info!(user = %s.username, "host terminal opened");
     pty::spawn(pty::login_command(&s.username, agent.mock), cols.clamp(10, 500), rows.clamp(5, 300)).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))
-}
-
-/// The bundled node tool, as the node's account, in a PTY (IceRoot page).
-async fn ice_run(agent: &Agent, session: &str, user: &str, network: &str, args: &[String], cols: u16, rows: u16) -> Result<(pty::Pty, pty::Io), Response> {
-    let s = agent.sessions.check(session, Need::Elevated)?;
-    iceroot::check_args(args).map_err(|e| err(ErrorCode::Invalid, format!("{e:#}")))?;
-    let a = if agent.mock {
-        iceroot::Account::mock(user)
-    } else {
-        let a = iceroot::account(user).map_err(|e| err(ErrorCode::Invalid, format!("{e:#}")))?;
-        iceroot::prepare(&a, network).await.map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
-        a
-    };
-    info!(user = %s.username, node = %a.name, %network, cmd = %args.join(" "), "node tool");
-    pty::spawn(iceroot::command(&a, network, args, agent.mock), cols.clamp(10, 500), rows.clamp(5, 300)).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))
 }
 
 /// Pump the host shell. The PTY itself is served by its own threads (see pty.rs);
@@ -590,20 +575,6 @@ async fn serve(agent: Arc<Agent>, stream: UnixStream) -> Result<()> {
                 Ok((pty, io)) => {
                     framing::send(&mut conn, &Response::Ok).await?;
                     return host_terminal(conn, pty, io).await;
-                }
-                Err(resp) => {
-                    framing::send(&mut conn, &resp).await?;
-                    continue;
-                }
-            }
-        }
-        if let Request::IceRun { session, user, network, args, cols, rows } = &req {
-            match ice_run(&agent, session, user, network, args, *cols, *rows).await {
-                Ok((pty, io)) => {
-                    framing::send(&mut conn, &Response::Ok).await?;
-                    let r = host_terminal(conn, pty, io).await;
-                    iceroot::invalidate(agent.iceroot, user, network);
-                    return r;
                 }
                 Err(resp) => {
                     framing::send(&mut conn, &resp).await?;
@@ -1630,7 +1601,27 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             info!(user = %s.username, "install node tools");
             Ok(done(iceroot::install_tools(agent.software).await))
         }
-        Request::IceRun { .. } => Ok(err(ErrorCode::Invalid, "terminals need their own connection")),
+        Request::IceJob { session, user, network, args, passphrase, pass_kind } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, node = %user, %network, cmd = %args.join(" "), "node tool job");
+            Ok(done(iceroot::start_job(agent.iceroot, &user, &network, args, passphrase.map(|p| p.0), &pass_kind).await))
+        }
+        Request::IceCancel { session, user, network } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, node = %user, %network, "node tool job stopped");
+            Ok(done(iceroot::cancel_job(agent.iceroot, &user, &network).await))
+        }
+        Request::IceDismiss { session, user, network } => {
+            require!(agent, &session, Need::Admin);
+            Ok(done(iceroot::dismiss_job(agent.iceroot, &user, &network).await))
+        }
+        Request::IceLogs { session, user, network, roles, cursor, lines } => {
+            require!(agent, &session, Need::Admin);
+            Ok(match iceroot::logs(agent.iceroot, &user, &network, &roles, &cursor, lines).await {
+                Ok((lines, cursor)) => Response::IceLogs { lines, cursor },
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
+        }
         Request::Processes { session } => {
             require!(agent, &session, Need::Admin);
             Ok(Response::Processes(procs::overview(&agent.procs, agent.docker).await))
