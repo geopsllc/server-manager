@@ -28,9 +28,11 @@ fn p(pid: u32, ppid: u32, user: &str, name: &str, cmd: &str, threads: u32, cpu: 
         start_time: now() - 86400 * 3 + pid as i64 * 11,
         kernel: false,
         group: group.into(),
-        group_kind: kind.into(),
+        // "user-service": a lingering account's own `systemctl --user` service.
+        group_kind: if kind == "user-service" { "service".into() } else { kind.into() },
         unit: match kind {
             "service" => format!("/system.slice/{group}.service"),
+            "user-service" => format!("/user.slice/user-1001.slice/user@1001.service/app.slice/{group}.service"),
             "container" => format!("/system.slice/docker-{group}.scope"),
             "vm" => format!("/lxc.payload.{group}"),
             "session" => "/user.slice/user-1000.slice/session-4.scope".into(),
@@ -96,6 +98,8 @@ impl Fake {
             p(3151, 3150, "100115", "postgres", "postgres: 14/main: checkpointer", 1, 0.0, 20, "uosserver", "user"),
             p(3152, 3150, "100115", "postgres", "postgres: 14/main: walwriter", 1, 0.0, 14, "uosserver", "user"),
             p(3160, 3110, "100999", "unifi-directory", "/usr/bin/unifi-directory", 8, 0.1, 44, "uosserver", "user"),
+            p(3300, 1, "alice", "syncthing", "/usr/bin/syncthing serve --no-browser --logflags=0", 14, 0.3, 64, "syncthing", "user-service"),
+            p(3301, 3300, "alice", "syncthing", "/usr/bin/syncthing serve --no-browser --logflags=0", 18, 0.9, 120, "syncthing", "user-service"),
             p(2600, 1, "root", "mdadm", "/sbin/mdadm --monitor --scan", 1, 0.0, 3, "mdmonitor", "service"),
             p(2701, 1, "root", "cron", "/usr/sbin/cron -f -P", 1, 0.0, 3, "cron", "service"),
         ];

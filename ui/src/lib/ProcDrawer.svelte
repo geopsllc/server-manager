@@ -47,7 +47,7 @@
     return () => clearInterval(t);
   });
 
-  const KIND: Record<string, string> = { service: 'systemd service', container: 'container', vm: 'Incus VM', session: 'login session', user: 'user services of' };
+  const KIND: Record<string, string> = { service: 'systemd service', container: 'container', vm: 'Incus VM', session: 'login session', user: 'user manager of' };
   const STATES: Record<string, string> = { R: 'Running', S: 'Sleeping', D: 'Waiting on I/O (uninterruptible)', Z: 'Zombie: exited, parent hasn’t collected it', T: 'Stopped (paused)', t: 'Stopped by a debugger', I: 'Idle kernel thread', X: 'Dead' };
   let stopped = $derived(p.state === 'T');
   let protectedProc = $derived(g.kernel || p.kernel || p.pid <= 2);
@@ -103,7 +103,7 @@
   <header>
     <div class="title">
       <h2>{g.title} <span class="faint pid">{g.kernel ? `${g.count} threads` : `PID ${p.pid}${kids ? ` · ${g.count} processes` : ''}`}</span></h2>
-      <p class="muted">{p.user}{#if p.group}{' · '}{KIND[p.group_kind] ?? ''} <strong>{p.group}</strong>{/if}{' · '}started {when(p.start_time)}</p>
+      <p class="muted">{p.user}{#if p.group}{' · '}{p.group_kind === 'service' && p.unit.startsWith('/user.slice/') ? 'user service' : (KIND[p.group_kind] ?? '')} <strong>{p.group}</strong>{/if}{' · '}started {when(p.start_time)}</p>
     </div>
     <button class="ghost sm" onclick={onclose} title="Close">✕</button>
   </header>
@@ -197,7 +197,8 @@
       {#if protectedProc}
         <p class="note faint">Kernel threads and init can't be signalled or reniced here.</p>
       {:else}
-        {#if g.group_kind === 'service'}<p class="note faint">This is the <strong>{g.group}</strong> service: systemd may start it again after it exits. To stop it for good, use Services.</p>{/if}
+        {#if g.group_kind === 'service' && g.units[0]?.startsWith('/user.slice/')}<p class="note faint">This is <strong>{p.user}</strong>'s own <strong>{g.group}</strong> service (<span class="mono">systemctl --user</span>): their systemd may start it again after it exits. To stop it for good, run <span class="mono">systemctl --user stop {g.group}</span> as {p.user}.</p>
+        {:else if g.group_kind === 'service'}<p class="note faint">This is the <strong>{g.group}</strong> service: systemd may start it again after it exits. To stop it for good, use Services.</p>{/if}
         {#if g.group_kind === 'container'}<p class="note faint">This is the <strong>{g.group}</strong> container: ending it stops the container, which may then be restarted by its restart policy.</p>{/if}
         {#if g.group_kind === 'vm'}<p class="note faint">This is the <strong>{g.group}</strong> VM: ending it pulls the plug on the VM. Use VMs to shut it down cleanly.</p>{/if}
         <div class="ctl">
