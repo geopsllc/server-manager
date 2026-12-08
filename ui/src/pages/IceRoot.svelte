@@ -264,8 +264,9 @@
             </Card>
           {/if}
           <Card title="Resources" icon="cpu" span={relayRole(n) ? 3 : 6}>
-            <div class="big num">{n.cpu.toFixed(1)}%</div>
+            <div class="big num">{n.cpu.toFixed(1)}% <span class="unit">CPU</span></div>
             <dl>
+              <dt>CPU</dt><dd>{n.cpu.toFixed(1)}% of all cores</dd>
               <dt>Memory</dt><dd>{bytes(n.mem)}</dd>
               <dt>Database</dt><dd>{n.data_size != null ? bytes(n.data_size) : '…'}</dd>
               <dt>Disk free</dt><dd class:warn-text={diskPct(n) > 85}>{bytes(n.disk_free)} of {bytes(n.disk_total)}</dd>
@@ -323,47 +324,39 @@
             <div class="groups">
               <div class="group">
                 <h3>Services</h3>
-                <div class="row">
+                <div class="btns2">
+                  <button onclick={() => (logsFor = { user: n.user, network: n.network })}>Logs</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
                   <button disabled={busy(n)} onclick={() => open('service', n, 'start')}>Start…</button>
                   <button disabled={busy(n)} onclick={() => open('service', n, 'restart')}>Restart…</button>
                   <button class="danger" disabled={busy(n)} onclick={() => open('service', n, 'stop')}>Stop…</button>
-                </div>
-                <div class="row">
-                  <button class="primary" onclick={() => (logsFor = { user: n.user, network: n.network })}><Icon name="activity" size={14} /> Logs</button>
-                  <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
                 </div>
               </div>
 
               <div class="group">
                 <h3>Validator</h3>
-                <div class="row">
-                  <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : ''} onclick={() => open('consensus', n)}>Create consensus key…</button>
+                <div class="btns2">
+                  <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : 'Create the consensus key'} onclick={() => open('consensus', n)}>Consensus key…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['keys'])}>Show keys</button>
-                  {#if relayRole(n)}<button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>{/if}
-                </div>
-                <div class="row">
                   <button disabled={busy(n) || !n.consensus_key} title={n.consensus_key ? '' : 'Create the consensus key first'} onclick={() => open('configure', n)}>Configure forger…</button>
                   <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger service' : 'Once, for a validator that has never signed'} onclick={() => open('first', n)}>First start…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'After the first start has signed' : ''} onclick={() => open('enable', n)}>Enable forger service…</button>
-                </div>
-                {#if relayRole(n)}
-                  <div class="row">
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'After the first start has signed' : 'Switch to the permanent forger service'} onclick={() => open('enable', n)}>Enable forger…</button>
+                  {#if relayRole(n)}
+                    <button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>
                     <button disabled={busy(n)} title="Split hosts: let a forger on another host use this relay" onclick={() => open('allow', n)}>Allow a forger…</button>
-                  </div>
-                {/if}
+                  {/if}
+                </div>
               </div>
 
               <div class="group">
                 <h3>Maintenance</h3>
-                <div class="row">
+                <div class="btns2">
                   <button disabled={busy(n)} onclick={() => open('upgrade', n)}>Upgrade…</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                   <button disabled={busy(n)} onclick={() => open('level', n)}>Log level…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['log-level'])} title="Show the console and log file levels">Show levels</button>
-                </div>
-                <div class="row">
-                  <button disabled={busy(n)} onclick={() => quick(n, ['backup'])} title="Keys and config, 0600, into ~/heartwood-backups. Passphrase files and the signing record are left out.">Back up keys + config</button>
+                  <button disabled={busy(n)} onclick={() => quick(n, ['backup'])} title="Back up keys and config: 0600, into ~/heartwood-backups. Passphrase files and the signing record are left out.">Back up…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['fix-perms'])}>Fix permissions</button>
-                  <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                 </div>
               </div>
             </div>
@@ -416,6 +409,10 @@
   .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
   @media (max-width: 1100px) { .groups { grid-template-columns: 1fr; } }
   .group h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .btns2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .btns2 > button { width: 100%; white-space: normal; line-height: 1.25; }
+  .btns2 > button:last-child:nth-child(odd) { grid-column: span 2; }
+  .unit { font-size: 13px; font-weight: 500; color: var(--muted); }
   .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   .banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 0 0 12px; border-radius: var(--radius-sm); background: var(--accent-dim); font-size: 13px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
   .banner :global(svg) { color: var(--accent); flex: none; }
