@@ -3,6 +3,9 @@
   import { api, ApiError, post } from '../lib/api';
   import { ago, bytes, time } from '../lib/format';
   import FolderPicker from '../lib/FolderPicker.svelte';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
   import type { Me, WgClientConfig, WgNewTunnel, WgOverview, WgPeer, WgTunnel, WgTunnelSettings } from '../lib/types';
 
   let { me }: { me: Me } = $props();
@@ -40,6 +43,24 @@
     tick();
     return () => clearTimeout(t);
   });
+
+  const jv = new JobView();
+  /** Install WireGuard: a job, shown in the pop-up. */
+  async function install() {
+    if (!confirm('Install WireGuard (wireguard-tools and iptables)?')) return;
+    jv.starting();
+    busy = 'install';
+    try {
+      await post('/wireguard/install');
+    } catch (e) {
+      jv.refused();
+      flash('bad', e instanceof ApiError ? e.message : String(e));
+    } finally {
+      busy = null;
+    }
+    await load();
+    jv.started();
+  }
 
   function flash(cls: string, text: string) {
     toast = { cls, text };
@@ -174,9 +195,12 @@
         {#if !ov}VPN tunnels and their clients{:else if !ov.installed}Not installed{:else}{ov.tunnels.length} tunnel{ov.tunnels.length === 1 ? '' : 's'} · {clients} client{clients === 1 ? '' : 's'}, {connected} connected{/if}
       </p>
     </div>
-    {#if ov?.installed && admin && !creating}
-      <button onclick={startCreate}>+ New tunnel</button>
-    {/if}
+    <div class="head-right">
+      {#if ov?.job && jv.chip(ov.job)}<JobChip job={ov.job} onclick={() => jv.show()} />{/if}
+      {#if ov?.installed && admin && !creating}
+        <button onclick={startCreate}>+ New tunnel</button>
+      {/if}
+    </div>
   </div>
 
   {#if error && ov}<p class="err small">Couldn't refresh: {error}</p>{/if}
@@ -185,15 +209,6 @@
   {:else if !ov}
     <p class="muted">Loading…</p>
   {:else}
-    {#if ov.job && (ov.job.running || ov.job.ok === false)}
-      <div class="panel job">
-        <header>
-          <strong>{ov.job.title}</strong>
-          {#if ov.job.running}<span class="pill accent">running</span>{:else}<span class="pill bad">failed</span>{/if}
-        </header>
-        <div class="log">{#each ov.job.log.slice(-40) as l}<div class:cmd={l.startsWith('$ ')}>{l || ' '}</div>{/each}</div>
-      </div>
-    {/if}
 
     {#if !ov.installed}
       <section class="panel intro">
@@ -201,7 +216,7 @@
           <strong>WireGuard isn't installed</strong>
           <p class="muted small">Installs wireguard-tools (wg, wg-quick) and iptables from the Ubuntu archive. The WireGuard module is already part of the kernel. Then create a tunnel here, or this page picks up any you set up in /etc/wireguard.</p>
         </div>
-        {#if admin}<button class="primary" disabled={!!busy || !!ov.job?.running} onclick={() => run('install', '/wireguard/install', undefined, 'Install WireGuard (wireguard-tools and iptables)?')}>Install WireGuard</button>{/if}
+        {#if admin}<button class="primary" disabled={!!busy || !!ov.job?.running} onclick={install}>Install WireGuard</button>{/if}
       </section>
     {/if}
 
@@ -430,9 +445,14 @@
   </div>
 {/if}
 
+{#if jv.open}
+  <JobPopup job={jv.shown(ov?.job)} title="WireGuard" onclose={() => jv.close(ov?.job)} />
+{/if}
+
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
+  .head-right { display: flex; align-items: center; gap: 10px; }
   .err { color: var(--bad); }
   .small { font-size: 12.5px; }
   .nowrap { white-space: nowrap; }
@@ -457,10 +477,6 @@
   .intro p { margin: 4px 0 0; max-width: 720px; }
   .intro button { flex: none; margin-left: auto; }
 
-  .job { margin-bottom: 14px; }
-  .job header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
-  .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; padding: 10px 14px; max-height: 240px; overflow: auto; color: var(--muted); white-space: pre-wrap; background: var(--bg-2); }
-  .log .cmd { color: var(--accent); }
 
   .block { margin-bottom: 28px; }
   .tunnel { padding: 0 16px 14px; border-radius: var(--radius); border: 1px solid var(--border); background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 7%, var(--surface)) 0, var(--bg-2) 92px); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 18%, transparent); }

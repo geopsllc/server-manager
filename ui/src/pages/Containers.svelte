@@ -10,6 +10,9 @@
   import NewContainer from '../lib/NewContainer.svelte';
   import { bytes } from '../lib/format';
   import type { Container, DockerOverview, Me } from '../lib/types';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -55,6 +58,24 @@
       busy = null;
       load();
     }
+  }
+
+  /** Installing or starting Docker: its output is in the pop-up. */
+  const jv = new JobView();
+  async function setup(sure?: string) {
+    if (sure && !confirm(sure)) return;
+    jv.starting();
+    busy = 'setup';
+    try {
+      await post('/docker/setup');
+    } catch (e) {
+      jv.refused();
+      flash('bad', e instanceof ApiError ? e.message : String(e));
+    } finally {
+      busy = null;
+    }
+    await load();
+    jv.started();
   }
 
   const act = (c: Container, op: string) => {
@@ -105,6 +126,8 @@
         {/if}
       </p>
     </div>
+    <div class="head-right">
+    {#if ov?.install && jv.chip(ov.install)}<JobChip job={ov.install} title="Docker install" onclick={() => jv.show()} />{/if}
     {#if ov?.engine}
       <div class="seg">
         <button class:on={tab === 'containers'} onclick={() => (tab = 'containers')}>Containers</button>
@@ -112,6 +135,7 @@
         <button class:on={tab === 'volumes'} onclick={() => (tab = 'volumes')}>Volumes</button>
       </div>
     {/if}
+    </div>
   </div>
 
   {#if ov === null}
@@ -119,22 +143,20 @@
   {:else if !ov.engine}
     <div class="setup">
       <Card title={ov.installed && !ov.install?.running ? 'Docker is not running' : 'Docker is not installed'} icon="containers" span={12}>
-        {#if ov.install}
-          <div class="install-log">
-            {#each ov.install.log.slice(-14) as l}<div class:bad={l.startsWith('Install failed')} class:ok={l.startsWith('Docker is installed')}>{l}</div>{/each}
-          </div>
-          {#if ov.install.running}<p class="muted">Installing… this usually takes a minute or two.</p>{/if}
+        {#if ov.install?.running}
+          <p class="muted">Installing… this usually takes a minute or two.</p>
+          <button onclick={() => jv.show()}>Show progress</button>
         {/if}
         {#if !ov.install?.running}
           {#if ov.installed}
             <p class="muted">{ov.error}</p>
-            {#if admin}<button class="primary" disabled={!!busy} onclick={() => run('setup', '/docker/setup')}>Start Docker</button>{/if}
+            {#if admin}<button class="primary" disabled={!!busy} onclick={() => setup()}>Start Docker</button>{/if}
           {:else}
             <p>
               Installs Docker from Ubuntu's own packages (<span class="mono">docker.io</span> and the <span class="mono">docker compose</span> plugin), then enables and
               starts it. Updates arrive with your normal system updates.
             </p>
-            {#if admin}<button class="primary" disabled={!!busy} onclick={() => run('setup', '/docker/setup', undefined, 'Install Docker on this server?')}>Install Docker</button>{/if}
+            {#if admin}<button class="primary" disabled={!!busy} onclick={() => setup('Install Docker on this server?')}>Install Docker</button>{/if}
           {/if}
         {/if}
       </Card>
@@ -235,18 +257,20 @@
   />
 {/if}
 
+{#if jv.open}
+  <JobPopup job={jv.shown(ov?.install)} title="Docker install" onclose={() => jv.close(ov?.install)} />
+{/if}
+
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
   .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+  .head-right { display: flex; align-items: center; gap: 10px; }
   .seg { display: flex; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 2px; }
   .seg button { border: none; background: transparent; color: var(--muted); padding: 5px 12px; border-radius: 6px; font-size: 13px; }
   .seg button.on { background: var(--surface-2); color: var(--text); }
   .setup { display: grid; grid-template-columns: repeat(12, 1fr); }
   .setup p { margin: 0 0 12px; max-width: 720px; font-size: 13.5px; }
-  .install-log { font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; max-height: 260px; overflow: auto; color: var(--muted); }
-  .install-log .bad { color: var(--bad); }
-  .install-log .ok { color: var(--ok); }
   .toolbar { display: flex; align-items: center; gap: 12px; margin: 16px 0 12px; }
   .search { display: flex; align-items: center; gap: 8px; background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0 10px; color: var(--faint); flex: 1; max-width: 340px; }
   .search input { border: none; background: transparent; padding: 7px 0; flex: 1; box-shadow: none; }

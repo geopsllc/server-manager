@@ -3,6 +3,9 @@
   import { api, ApiError, post } from '../lib/api';
   import { ago } from '../lib/format';
   import type { AptUpgrade, Me, SoftwareOverview } from '../lib/types';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -12,8 +15,7 @@
   let busy = $state<string | null>(null);
   let picked = $state<Record<string, boolean>>({});
   let toast = $state<{ cls: string; text: string } | null>(null);
-  let hideJob = $state<number | null>(null);
-  let logBox = $state<HTMLDivElement>();
+  const jv = new JobView();
 
   const load = () =>
     api<SoftwareOverview>('/software')
@@ -22,7 +24,6 @@
         error = '';
         // Drop selections for packages that are no longer pending.
         for (const k of Object.keys(picked)) if (!o.apt.upgrades.some((u) => u.name === k)) delete picked[k];
-        requestAnimationFrame(() => logBox && (logBox.scrollTop = logBox.scrollHeight));
       })
       .catch((e) => (error = e.message));
 
@@ -42,20 +43,22 @@
   async function run(key: string, path: string, body?: unknown, sure?: string) {
     if (sure && !confirm(sure)) return;
     busy = key;
+    const job = key !== 'reboot';
+    if (job) jv.starting();
     try {
       const r = await post<{ message: string }>(path, body);
-      hideJob = null;
-      if (key === 'reboot') flash('ok', r.message);
+      if (!job) flash('ok', r.message);
     } catch (e) {
+      if (job) jv.refused();
       flash('bad', e instanceof ApiError ? e.message : String(e));
     } finally {
       busy = null;
-      load();
+      await load();
+      jv.started();
     }
   }
 
   let apt = $derived(ov?.apt);
-  let job = $derived(ov?.job && hideJob !== ov.job.started ? ov.job : null);
   let jobRunning = $derived(!!ov?.job?.running);
   let normal = $derived((apt?.upgrades ?? []).filter((u) => !u.held && !u.deferred));
   let security = $derived((apt?.upgrades ?? []).filter((u) => u.security && !u.held).length);
@@ -104,11 +107,14 @@
         {/if}
       </p>
     </div>
+    <div class="head-right">
+    {#if ov?.job && jv.chip(ov.job)}<JobChip job={ov.job} onclick={() => jv.show()} />{/if}
     {#if admin && ov}
       <button disabled={!!busy || jobRunning} onclick={() => run('refresh', '/software/apt/refresh')}>
         {jobRunning && ov.job?.title === 'Checking for updates' ? 'Checking…' : 'Check for updates'}
       </button>
     {/if}
+    </div>
   </div>
 
   {#if error && !ov}
@@ -130,20 +136,6 @@
       </div>
     {/if}
 
-    {#if job}
-      <section class="panel job">
-        <header>
-          <strong>{job.title}</strong>
-          {#if job.running}<span class="pill accent">running</span>{:else if job.ok}<span class="pill ok">done</span>{:else}<span class="pill bad">failed</span>{/if}
-          <span class="faint small">started {ago(job.started * 1000)}</span>
-          {#if !job.running}<button class="ghost sm close" onclick={() => (hideJob = job.started)}>Dismiss</button>{/if}
-        </header>
-        <div class="log" bind:this={logBox}>
-          {#each job.log.slice(-200) as l}<div class:cmd={l.startsWith('$ ')} class:bad={/^(E:|W:|error|Failed|The job stopped)/i.test(l)}>{l || ' '}</div>{:else}<div class="faint">Starting…</div>{/each}
-        </div>
-        {#if job.running}<p class="faint small note">This keeps running on the server if you leave the page, and even if Server Manager itself restarts.</p>{/if}
-      </section>
-    {/if}
 
     <section class="block">
       <div class="block-head">
@@ -243,6 +235,10 @@
   {/if}
 </div>
 
+{#if jv.open}
+  <JobPopup job={jv.shown(ov?.job)} title="Software" onclose={() => jv.close(ov?.job)} />
+{/if}
+
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
@@ -256,14 +252,8 @@
   .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   .panel td { padding: 6px 10px; font-size: 13px; }
   .panel th { padding-left: 10px; padding-right: 10px; white-space: nowrap; }
-  .job { margin-bottom: 20px; }
-  .job header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
-  .job .close { margin-left: auto; }
-  .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; padding: 10px 14px; max-height: 300px; overflow: auto; color: var(--muted); white-space: pre-wrap; word-break: break-word; background: var(--bg-2); }
-  .log .cmd { color: var(--accent); }
-  .log .bad { color: var(--bad); }
-  .note { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
   .pill.accent { color: var(--accent); background: var(--accent-dim); }
+  .head-right { display: flex; align-items: center; gap: 10px; }
   .block { margin-bottom: 26px; }
   .block-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 10px; }
   h2 { margin: 0 0 2px; font-size: 15px; }

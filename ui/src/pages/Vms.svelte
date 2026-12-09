@@ -9,6 +9,9 @@
   import VmDrawer from '../lib/VmDrawer.svelte';
   import { bytes } from '../lib/format';
   import type { Me, Vm, VmOverview } from '../lib/types';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -71,9 +74,23 @@
   let openVm = $derived(ov?.instances.find((v) => v.name === open) ?? null);
 
 
-  function setup() {
+  const jv = new JobView();
+  /** Install or set up Incus: a job, shown in the pop-up. */
+  async function setup() {
     const what = ov?.installed ? 'Set up Incus' : 'Install Incus from Zabbly’s repository';
-    run('setup', '/vms/setup', { storage: storage.trim() || null }, `${what} on this server?`);
+    if (!confirm(`${what} on this server?`)) return;
+    jv.starting();
+    busy = 'setup';
+    try {
+      await post('/vms/setup', { storage: storage.trim() || null });
+    } catch (e) {
+      jv.refused();
+      flash('bad', e instanceof ApiError ? e.message : String(e));
+    } finally {
+      busy = null;
+    }
+    await load();
+    jv.started();
   }
 
   const memText = (v: Vm) => (v.memory_used ? `${bytes(v.memory_used)} / ${v.memory.replace('GiB', ' GiB')}` : v.memory.replace('GiB', ' GiB'));
@@ -120,9 +137,12 @@
         {/if}
       </p>
     </div>
-    {#if ov?.initialized && admin}
-      <button class="primary" disabled={!!busy} onclick={() => (creating = true)}>New VM…</button>
-    {/if}
+    <div class="head-right">
+      {#if ov?.job && jv.chip(ov.job)}<JobChip job={ov.job} onclick={() => jv.show()} />{/if}
+      {#if ov?.initialized && admin}
+        <button class="primary" disabled={!!busy} onclick={() => (creating = true)}>New VM…</button>
+      {/if}
+    </div>
   </div>
 
   {#if ov === null}
@@ -132,20 +152,15 @@
       <div class="banner bad"><Icon name="alert" size={16} /><span>/dev/kvm is missing: turn on virtualization (Intel VT-x / AMD-V) in the BIOS, or VMs won't start.</span></div>
     {/if}
 
-    {#if ov.job && (ov.job.running || !ov.initialized || ov.job.ok === false)}
-      <Card title={ov.job.title} icon="vm" span={12}>
-        <div class="install-log">
-          {#each ov.job.log.slice(-18) as l}<div class:cmd={l.startsWith('$ ')}>{l}</div>{/each}
-        </div>
-        {#if ov.job.running}
-          <p class="muted">Working… installing takes a minute or two.</p>
-        {:else}
-          <p class={ov.job.ok ? 'ok-text' : 'bad-text'}>{ov.job.ok ? 'Finished.' : 'Failed; see the log above.'}</p>
-        {/if}
-      </Card>
-    {/if}
 
-    {#if !ov.initialized && !ov.job?.running}
+    {#if !ov.initialized && ov.job?.running}
+      <div class="setup">
+        <Card title={ov.job.title} icon="vm" span={12}>
+          <p class="muted">Working… installing takes a minute or two.</p>
+          <button onclick={() => jv.show()}>Show progress</button>
+        </Card>
+      </div>
+    {:else if !ov.initialized}
       <div class="setup">
         <Card title={ov.installed ? 'Incus is installed but not set up' : 'Incus is not installed'} icon="vm" span={12}>
           {#if ov.installed && ov.error}<p class="muted">{ov.error}</p>{/if}
@@ -254,6 +269,10 @@
   />
 {/if}
 
+{#if jv.open}
+  <JobPopup job={jv.shown(ov?.job)} title="Incus" onclose={() => jv.close(ov?.job)} />
+{/if}
+
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
@@ -265,11 +284,10 @@
   .ok { font-family: var(--sans, inherit); font-size: 11px; color: var(--ok); }
   .addr.copied .ip { color: var(--ok); }
   .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+  .head-right { display: flex; align-items: center; gap: 10px; }
   .setup { display: grid; grid-template-columns: repeat(12, 1fr); }
   .setup p { margin: 0 0 12px; max-width: 760px; font-size: 13.5px; }
   .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); max-width: 520px; margin-bottom: 12px; }
-  .install-log { font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; max-height: 300px; overflow: auto; color: var(--muted); white-space: pre-wrap; }
-  .install-log .cmd { color: var(--accent); }
   .ok-text { color: var(--ok); margin: 0; }
   .bad-text { color: var(--bad); margin: 0 8px 0 0; }
   .banner { display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin: 12px 0; border-radius: var(--radius-sm); background: var(--accent-dim); color: var(--text); font-size: 13px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
