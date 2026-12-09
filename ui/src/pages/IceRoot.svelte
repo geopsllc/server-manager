@@ -9,6 +9,9 @@
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
   import IceTbwCards from '../lib/IceTbw.svelte';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
   import { bytes, duration } from '../lib/format';
   import type { IceJob, IceNode, IceOverview, Me } from '../lib/types';
 
@@ -90,15 +93,18 @@
     if (jobFor?.pending) jobFor = { ...jobFor, pending: false };
   }
 
+  /** Installing the tools the node tool needs (a software job). */
+  const tv = new JobView();
   async function installTools() {
+    tv.starting();
     try {
-      const r = await post<{ message?: string }>('/iceroot/tools');
-      if (r?.message) flash('ok', r.message);
+      await post('/iceroot/tools');
     } catch (e) {
+      tv.refused();
       flash('bad', e instanceof ApiError ? e.message : String(e));
-    } finally {
-      load();
     }
+    await load();
+    tv.started();
   }
 
   const fw: Record<string, { cls: string; text: string }> = {
@@ -171,9 +177,12 @@
         Heartwood nodes on this server{#if ov}{' · '}{ov.nodes.length || 'none'}{ov.nodes.length === 1 ? ' node' : ov.nodes.length ? ' nodes' : ''}{' · '}node tool {ov.tool_version}{/if}
       </p>
     </div>
-    {#if admin && ov?.nodes.length}
-      <button onclick={() => open('install', null)}>Add a node…</button>
-    {/if}
+    <div class="head-right">
+      {#if ov?.job && tv.chip(ov.job)}<JobChip job={ov.job} onclick={() => tv.show()} />{/if}
+      {#if admin && ov?.nodes.length}
+        <button onclick={() => open('install', null)}>Add a node…</button>
+      {/if}
+    </div>
   </div>
 
   {#if !admin}
@@ -188,14 +197,6 @@
         <Icon name="info" size={16} />
         <span>The node tool needs <span class="mono">{ov.missing_tools.join(', ')}</span>, which {ov.missing_tools.length === 1 ? "isn't" : "aren't"} installed.</span>
         <button class="primary sm" onclick={installTools}>Install</button>
-      </div>
-    {/if}
-    {#if ov.job && (ov.job.running || ov.job.ok === false)}
-      <div class="grid">
-        <Card title={ov.job.title} icon="updates" span={12}>
-          <div class="log">{#each ov.job.log.slice(-14) as l}<div class:cmd={l.startsWith('$ ')}>{l}</div>{/each}</div>
-          <p class={ov.job.running ? 'muted' : 'bad-text'}>{ov.job.running ? 'Working…' : 'Failed; see the log above.'}</p>
-        </Card>
       </div>
     {/if}
 
@@ -343,7 +344,7 @@
           {#each tbwOf(n) as t (t.user)}<IceTbwCards tbw={t} now={nowS} />{/each}
 
           <Card title="Manage" icon="services" span={12}>
-            {#snippet extra()}{#if busy(n)}<span class="faint small">A job is running; its card is above.</span>{/if}{/snippet}
+            {#snippet extra()}{#if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}{/snippet}
             <div class="groups">
               <div class="group">
                 <h3>Services</h3>
@@ -403,14 +404,15 @@
 {/if}
 
 {#snippet jobBtn(j: IceJob)}
-  <button class="jobbtn {j.running ? 'run' : j.ok ? 'ok' : 'bad'}" title="Show this job's steps and output" onclick={() => (jobFor = { user: j.user, network: j.network, pending: false })}>
-    {#if j.running}<span class="spin"></span>{:else}<span class="mk">{j.ok ? '✓' : '✕'}</span>{/if}
-    {j.title}{j.running ? '…' : j.ok ? '' : ' failed'}
-  </button>
+  <JobChip job={j} onclick={() => (jobFor = { user: j.user, network: j.network, pending: false })} />
 {/snippet}
 
 {#if jobFor}
   <IceJobCard job={shownJob} user={jobFor.user} network={jobFor.network} now={nowS} onclose={() => (jobFor = null)} onchange={(m) => (m && flash(m.cls, m.text), load())} />
+{/if}
+
+{#if tv.open}
+  <JobPopup job={tv.shown(ov?.job)} title="Node tools" onclose={() => tv.close(ov?.job)} />
 {/if}
 
 {#if logsFor}
@@ -443,14 +445,8 @@
   .warn-text { color: var(--warn); }
   .bad-text { color: var(--bad); }
   .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; max-height: 220px; overflow: auto; white-space: pre-wrap; color: var(--muted); }
-  .log .cmd { color: var(--accent); }
+  .head-right { display: flex; align-items: center; gap: 10px; }
   .jobbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-  .jobbtn { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; padding: 3px 11px; border-radius: 99px; background: transparent; border: 1px solid var(--border-strong); color: var(--muted); }
-  .jobbtn.run { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-dim); }
-  .jobbtn.ok .mk { color: var(--ok); }
-  .jobbtn.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
-  .jobbtn .spin { width: 10px; height: 10px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: jspin 0.8s linear infinite; }
-  @keyframes jspin { to { transform: rotate(360deg); } }
   .dline { display: flex; align-items: flex-start; gap: 8px; }
   .dline span { flex: 1; min-width: 0; }
   .dline .xs { flex: none; font-size: 11px; padding: 0 8px; line-height: 18px; font-family: var(--font, inherit); }
