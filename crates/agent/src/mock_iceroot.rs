@@ -87,7 +87,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
                 reliability_note: String::new(),
             }),
             validator_error: String::new(),
-            doctor: Some(IceDoctor { at: t - 240, code: 0, summary: "18 ok, 0 warn, 0 fail".into(), lines: vec![] }),
+            doctor: Some(IceDoctor { at: t - 240, code: 1, summary: "19 pass, 1 warn, 0 fail; hidden: host.resources".into(), lines: vec!["WARN  clock.sync  The clock is 310 ms from network time.".into()] }),
             forger_relays: vec!["127.0.0.1:17668".into()],
             firewall: "open".into(),
             p2p_port: 17668,

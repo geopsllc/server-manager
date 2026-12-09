@@ -32,7 +32,7 @@
     networks?: string[];
     service?: 'start' | 'stop' | 'restart';
     onclose: () => void;
-    onstarted: (message: string) => void;
+    onstarted: (user: string, network: string) => void;
   } = $props();
 
   let busy = $state(false);
@@ -172,7 +172,7 @@
     error = '';
     try {
       const r = await post<{ message?: string }>('/iceroot/job', { user, network, args, passphrase, pass_kind: passphrase ? passKind : '' });
-      onstarted(r?.message ?? 'Started');
+      onstarted(user, network);
       onclose();
     } catch (err) {
       error = err instanceof ApiError ? err.message : String(err);

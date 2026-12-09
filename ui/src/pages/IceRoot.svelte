@@ -21,6 +21,10 @@
   let nowS = $state(Math.floor(Date.now() / 1000));
   let dlg = $state<{ kind: IceKind; node: IceTarget | null; service?: 'start' | 'stop' | 'restart' } | null>(null);
   let logsFor = $state<{ user: string; network: string } | null>(null);
+  /** The job pop-up: whose job, and whether its start is still on the way (then an older
+   * finished job of that node isn't shown in its place). */
+  let jobFor = $state<{ user: string; network: string; pending: boolean } | null>(null);
+  let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => key(j) === key(jobFor!)) : undefined);
 
   const load = () =>
     api<IceOverview>('/iceroot')
@@ -68,19 +72,22 @@
 
   /** Commands with nothing to ask: straight to a job. */
   async function quick(n: IceNode, args: string[]) {
+    jobFor = { user: n.user, network: n.network, pending: true };
     try {
-      const r = await post<{ message?: string }>('/iceroot/job', { user: n.user, network: n.network, args });
-      if (r?.message) flash('ok', r.message);
+      await post('/iceroot/job', { user: n.user, network: n.network, args });
     } catch (e) {
+      jobFor = null;
       flash('bad', e instanceof ApiError ? e.message : String(e));
-    } finally {
-      load();
     }
+    await load();
+    if (jobFor?.pending) jobFor = { ...jobFor, pending: false };
   }
 
-  function started(msg: string) {
-    flash('ok', msg);
-    load();
+  /** A dialog started a job: show it. */
+  async function started(user: string, network: string) {
+    jobFor = { user, network, pending: true };
+    await load();
+    if (jobFor?.pending) jobFor = { ...jobFor, pending: false };
   }
 
   async function installTools() {
@@ -127,6 +134,8 @@
   const diskPct = (n: IceNode) => (n.disk_total ? Math.round(((n.disk_total - n.disk_free) / n.disk_total) * 100) : 0);
   const doctorCls = (c: number) => (c === 0 ? 'ok' : c === 1 ? 'warn' : 'bad');
   const doctorText = (c: number) => (c === 0 ? 'No warnings' : c === 1 ? 'Warnings' : 'Failures');
+  /** The check id of a "WARN  host.resources  advice" line. */
+  const warnId = (l: string) => (l.startsWith('WARN') ? (l.split(/\s+/)[1] ?? '') : '');
   const relayRole = (n: IceNode) => n.node_key || !!unitOf(n, 'relay');
   const forgerRole = (n: IceNode) => n.forger_config || !!unitOf(n, 'forger') || !!unitOf(n, 'forger-first');
   const forgerUnit = (n: IceNode) => unitOf(n, 'forger') ?? unitOf(n, 'forger-first');
@@ -191,8 +200,8 @@
     {/if}
 
     {#if looseJobs.length}
-      <div class="jobs">
-        {#each looseJobs as j (key(j))}<IceJobCard job={j} now={nowS} onchange={(m) => (m && flash(m.cls, m.text), load())} />{/each}
+      <div class="jobbar">
+        {#each looseJobs as j (key(j))}{@render jobBtn(j)}{/each}
       </div>
     {/if}
 
@@ -221,11 +230,9 @@
           {#if n.version}<span class="faint mono small">{n.version}</span>{/if}
           {#if !n.binary}<span class="pill bad">heartwood not installed</span>{/if}
           {#if !n.linger}<span class="pill warn" title="Without lingering, the account's services stop when it logs out">no linger</span>{/if}
+          {#if jobOf(n)}{@render jobBtn(jobOf(n)!)}{/if}
         </div>
 
-        {#if jobOf(n)}
-          <div class="jobs"><IceJobCard job={jobOf(n)!} now={nowS} onchange={(m) => (m && flash(m.cls, m.text), load())} /></div>
-        {/if}
 
         <div class="grid">
           {#if relayRole(n)}
@@ -319,7 +326,14 @@
             {#if n.doctor}
               <div class="vhead"><span class="pill {doctorCls(n.doctor.code)}">{doctorText(n.doctor.code)}</span><span class="muted small">{n.doctor.summary}</span><span class="faint small">· {since(n.doctor.at)} ago</span></div>
               {#if n.doctor.lines.length}
-                <div class="log small">{#each n.doctor.lines as l}<div class:bad-text={l.startsWith('FAIL')} class:warn-text={l.startsWith('WARN')}>{l}</div>{/each}</div>
+                <div class="log small">
+                  {#each n.doctor.lines as l}
+                    <div class="dline" class:bad-text={l.startsWith('FAIL')} class:warn-text={l.startsWith('WARN')}>
+                      <span>{l}</span>
+                      {#if admin && warnId(l)}<button class="ghost xs" disabled={busy(n)} title="Leave this check's warnings out on this host (iceroot-node doctor-ignore). Failures always show." onclick={() => quick(n, ['doctor-ignore', warnId(l)])}>Hide</button>{/if}
+                    </div>
+                  {/each}
+                </div>
               {/if}
             {:else}
               <p class="muted small">{n.binary ? 'Running heartwood doctor in the background…' : 'Heartwood is not installed.'}</p>
@@ -388,6 +402,17 @@
   <IceAction kind={dlg.kind} node={dlg.node} service={dlg.service} accounts={ov.accounts} networks={ov.networks} onclose={() => (dlg = null)} onstarted={started} />
 {/if}
 
+{#snippet jobBtn(j: IceJob)}
+  <button class="jobbtn {j.running ? 'run' : j.ok ? 'ok' : 'bad'}" title="Show this job's steps and output" onclick={() => (jobFor = { user: j.user, network: j.network, pending: false })}>
+    {#if j.running}<span class="spin"></span>{:else}<span class="mk">{j.ok ? '✓' : '✕'}</span>{/if}
+    {j.title}{j.running ? '…' : j.ok ? '' : ' failed'}
+  </button>
+{/snippet}
+
+{#if jobFor}
+  <IceJobCard job={shownJob} user={jobFor.user} network={jobFor.network} now={nowS} onclose={() => (jobFor = null)} onchange={(m) => (m && flash(m.cls, m.text), load())} />
+{/if}
+
 {#if logsFor}
   <IceLogs user={logsFor.user} network={logsFor.network} onclose={() => (logsFor = null)} />
 {/if}
@@ -399,7 +424,6 @@
   @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span 6 !important; } }
   @media (max-width: 700px) { .grid > :global(.card) { grid-column: span 12 !important; } }
   .node { margin-bottom: 22px; }
-  .jobs { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
   .node-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 12px; }
   .node-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; }
   .node-head h2 :global(svg) { color: var(--accent); }
@@ -420,6 +444,16 @@
   .bad-text { color: var(--bad); }
   .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; max-height: 220px; overflow: auto; white-space: pre-wrap; color: var(--muted); }
   .log .cmd { color: var(--accent); }
+  .jobbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .jobbtn { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; padding: 3px 11px; border-radius: 99px; background: transparent; border: 1px solid var(--border-strong); color: var(--muted); }
+  .jobbtn.run { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-dim); }
+  .jobbtn.ok .mk { color: var(--ok); }
+  .jobbtn.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
+  .jobbtn .spin { width: 10px; height: 10px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: jspin 0.8s linear infinite; }
+  @keyframes jspin { to { transform: rotate(360deg); } }
+  .dline { display: flex; align-items: flex-start; gap: 8px; }
+  .dline span { flex: 1; min-width: 0; }
+  .dline .xs { flex: none; font-size: 11px; padding: 0 8px; line-height: 18px; font-family: var(--font, inherit); }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .fwhint { margin: 8px 0 0; }
   code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 5px; user-select: all; color: var(--text); }

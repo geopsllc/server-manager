@@ -49,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "backup",
     "fix-perms",
     "doctor",
+    "doctor-ignore",
 ];
 const ROLES: &[&str] = &["relay", "forger", "forger-first"];
 const DOCTOR_EVERY: Duration = Duration::from_secs(600);
@@ -682,9 +683,52 @@ async fn reliability(n: &Net, name: &str) -> (Option<u64>, Option<u64>, String) 
 
 async fn doctor(a: &Account, n: &Net) -> Option<IceDoctor> {
     let bin = binary(a).display().to_string();
+    let o = output(as_user(a, n.name, &bin, &["doctor", "--network", n.name, "--json"]), Duration::from_secs(120)).await.ok()?;
+    let hide = state_get(&std::fs::read_to_string(state_file(a, n.name)).unwrap_or_default(), "DOCTOR_IGNORE");
+    if let Some(d) = doctor_brief(&o.stdout, &hide) {
+        return Some(d);
+    }
+    // A doctor without --json: its text report.
     let o = output(as_user(a, n.name, &bin, &["doctor", "--network", n.name]), Duration::from_secs(120)).await.ok()?;
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     Some(parse_doctor(&text, o.status.code().unwrap_or(2)))
+}
+
+/// The doctor in brief from its JSON report, as `iceroot-node status` shows it: failures always,
+/// warnings unless their check is in the node's hide list (`iceroot-node doctor-ignore`, kept as
+/// DOCTOR_IGNORE), and no unknowns: most are checks the doctor can't run as the node's user.
+fn doctor_brief(json: &[u8], hide: &str) -> Option<IceDoctor> {
+    let v: Value = serde_json::from_slice(json).ok()?;
+    let findings = v.get("findings")?.as_array()?;
+    let hide: Vec<&str> = hide.split(',').map(str::trim).filter(|h| !h.is_empty()).collect();
+    let (mut fail, mut warn, mut pass, mut lines, mut hidden) = (0, 0, 0, vec![], vec![]);
+    for f in findings {
+        let (id, status) = (f["id"].as_str().unwrap_or(""), f["status"].as_str().unwrap_or(""));
+        let advice = f["advice"].as_str().unwrap_or("");
+        match status {
+            "pass" => pass += 1,
+            "fail" => {
+                fail += 1;
+                lines.push(format!("FAIL  {id}  {advice}"));
+            }
+            "warn" if hide.contains(&id) => {
+                if !hidden.contains(&id) {
+                    hidden.push(id);
+                }
+            }
+            "warn" => {
+                warn += 1;
+                lines.push(format!("WARN  {id}  {advice}"));
+            }
+            _ => {}
+        }
+    }
+    let mut summary = format!("{pass} pass, {warn} warn, {fail} fail");
+    if !hidden.is_empty() {
+        summary += &format!("; hidden: {}", hidden.join(", "));
+    }
+    lines.truncate(30);
+    Some(IceDoctor { at: now(), code: if fail > 0 { 2 } else if warn > 0 { 1 } else { 0 }, summary, lines })
 }
 
 fn parse_doctor(text: &str, code: i32) -> IceDoctor {
@@ -828,6 +872,10 @@ pub fn title(args: &[String]) -> String {
         "backup" => "Back up keys and config".into(),
         "fix-perms" => "Fix permissions".into(),
         "doctor" => "Doctor".into(),
+        "doctor-ignore" => match args.get(1) {
+            Some(id) => format!("Hide {id} from the doctor brief"),
+            None => "Hidden doctor checks".into(),
+        },
         other => other.into(),
     }
 }
@@ -1128,6 +1176,22 @@ mod tests {
         assert!(loopback("0100007F"));
         assert!(!loopback("0B00000A"));
         assert!(loopback("00000000000000000000000001000000"));
+    }
+
+    #[test]
+    fn doctor_brief_hides() {
+        let j = br#"{"format":"heartwood-doctor-report/2","findings":[
+            {"id":"process.roles","status":"pass","advice":"The relay runs."},
+            {"id":"peers.count","status":"unknown","advice":"could not read the socket table"},
+            {"id":"slots.active","status":"skipped","advice":"not this host"},
+            {"id":"host.resources","status":"warn","advice":"2 CPUs"},
+            {"id":"clock.sync","status":"warn","advice":"300 ms off"}]}"#;
+        let d = doctor_brief(j, "").unwrap();
+        assert_eq!((d.code, d.summary.as_str()), (1, "1 pass, 2 warn, 0 fail"));
+        assert_eq!(d.lines, ["WARN  host.resources  2 CPUs", "WARN  clock.sync  300 ms off"]);
+        let d = doctor_brief(j, "host.resources,clock.sync").unwrap();
+        assert_eq!((d.code, d.summary.as_str(), d.lines.len()), (0, "1 pass, 0 warn, 0 fail; hidden: host.resources, clock.sync", 0));
+        assert!(doctor_brief(b"Summary: 1 ok", "").is_none());
     }
 
     #[test]

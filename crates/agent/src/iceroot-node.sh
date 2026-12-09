@@ -946,19 +946,86 @@ cmd_status() {
     fi
 
     step "Doctor"
-    local out rc=0
-    out=$("$HW" doctor --network "$NET" 2>&1) || rc=$?
     if [ "$full" = 1 ]; then
-        printf '%s\n' "$out"
+        "$HW" doctor --network "$NET" || true
     else
-        grep -E '^(FAIL|WARN)' <<<"$out" | sed 's/^/    /' || true
-        grep -E '^Summary:' <<<"$out" | sed 's/^/    /' || true
+        doctor_brief
     fi
-    case "$rc" in
-        0) ok "doctor: no warnings" ;;
-        1) warn "doctor: warnings (iceroot-node status --doctor; heartwood doctor explain <check>)" ;;
-        *) warn "doctor: failures (exit $rc)" ;;
-    esac
+}
+
+# The doctor in brief, from its JSON report:
+#   - failures: always shown;
+#   - warnings: shown unless their check is in this host's hide list
+#     (iceroot-node doctor-ignore);
+#   - unknowns: left out. Most are checks the doctor cannot run as the node's
+#     user (the relay is non-dumpable, so its sockets are unreadable) or that
+#     need blocks or an outside view. `status --doctor` shows everything.
+doctor_brief() {
+    local json ign line counts nfail nwarn npass hidden
+    json=$("$HW" doctor --network "$NET" --json 2>/dev/null) || true
+    if ! jq -e '.findings | type == "array"' >/dev/null 2>&1 <<<"$json"; then
+        warn "could not read the doctor's report: iceroot-node status --doctor"
+        return 0
+    fi
+    ign=$(state_get DOCTOR_IGNORE)
+    local filter='($ign | split(",") | map(select(length > 0))) as $i
+        | [.findings[] | . as $f | .hidden = any($i[]; . == $f.id)]'
+    while IFS=$'\t' read -r line; do
+        printf '    %s\n' "$line"
+    done < <(jq -r --arg ign "$ign" "$filter"' | .[]
+        | select(.status == "fail" or (.status == "warn" and (.hidden | not)))
+        | "\(.status | ascii_upcase)  \(.id)  \(.advice // "")"' <<<"$json")
+    counts=$(jq -r --arg ign "$ign" "$filter"' | [
+        ([.[] | select(.status == "fail")] | length),
+        ([.[] | select(.status == "warn" and (.hidden | not))] | length),
+        ([.[] | select(.status == "pass")] | length),
+        ([.[] | select(.hidden and .status != "pass" and .status != "skipped") | .id] | unique | join(", "))
+      ] | @tsv' <<<"$json")
+    IFS=$'\t' read -r nfail nwarn npass hidden <<<"$counts"
+    local tail="$npass pass"
+    [ -z "$hidden" ] || tail="$tail; hidden: $hidden"
+    if [ "$nfail" -gt 0 ]; then
+        warn "doctor: $nfail fail, $nwarn warn ($tail): heartwood doctor explain <check>"
+    elif [ "$nwarn" -gt 0 ]; then
+        warn "doctor: $nwarn warn ($tail): heartwood doctor explain <check>, or hide it: iceroot-node doctor-ignore <check>"
+    else
+        ok "doctor: no failures or warnings ($tail)"
+    fi
+}
+
+# doctor-ignore [CHECK...] [--remove]: this host's list of doctor checks whose
+# warnings `status` leaves out. Failures are never hidden.
+cmd_doctor_ignore() {
+    local remove=0 ids=() a list id known
+    for a in "$@"; do
+        case "$a" in
+            --remove) remove=1 ;;
+            -*) die "usage: iceroot-node doctor-ignore [CHECK...] [--remove]" ;;
+            *)
+                [[ $a =~ ^[a-z]+(\.[a-z0-9-]+)+$ ]] || die "'$a' is not a check id (heartwood doctor checks)"
+                ids+=("$a") ;;
+        esac
+    done
+    list=$(state_get DOCTOR_IGNORE)
+    if [ "${#ids[@]}" -eq 0 ]; then
+        step "Doctor checks hidden from status ($NET)"
+        if [ -n "$list" ]; then info "${list//,/, }"; else info "none"; fi
+        info "failures are always shown; iceroot-node status --doctor shows everything"
+        return
+    fi
+    need_hw
+    known=$("$HW" doctor checks 2>/dev/null | awk '{print $1}')
+    for id in "${ids[@]}"; do
+        if [ "$remove" = 1 ]; then
+            list=$(tr ',' '\n' <<<"$list" | grep -vx -- "$id" | paste -sd, - || true)
+            ok "showing $id again"
+        else
+            grep -qx -- "$id" <<<"$known" || die "no doctor check '$id' (heartwood doctor checks)"
+            list=$( { tr ',' '\n' <<<"$list"; printf '%s\n' "$id"; } | grep -v '^$' | sort -u | paste -sd, -)
+            ok "hiding $id warnings in status"
+        fi
+    done
+    state_set DOCTOR_IGNORE "$list"
 }
 
 # logs [relay|forger|first]... [LINES]
@@ -1273,6 +1340,9 @@ Manage:
                               shows; --file = the file the doctor reads)
   backup [DIR]                0600 tarball of key files and config
   fix-perms                   reset config dirs to 0700 and key/config files to 0600
+  doctor-ignore [CHECK...] [--remove]
+                              hide a doctor check's warnings in status (failures
+                              always show); no CHECK lists the hidden ones
   doctor [ARGS]               heartwood doctor --network $NET [ARGS]
 
 Environment: ICEROOT_NETWORK, ICEROOT_NODE_PASS, ICEROOT_CONSENSUS_PASS, ICEROOT_FIREWALL=skip, NO_COLOR
@@ -1321,6 +1391,7 @@ main() {
         backup) cmd_backup "$@" ;;
         fix-perms) cmd_fix_perms ;;
         doctor) cmd_doctor "$@" ;;
+        doctor-ignore) cmd_doctor_ignore "$@" ;;
         *) die "unknown command '$cmd' (iceroot-node --help)" ;;
     esac
 }

@@ -1,35 +1,42 @@
 <script lang="ts">
-  /** A node tool job: its steps as a checklist, and its output. */
+  /** A node tool job in a pop-up: its steps as a checklist beside the full output, live.
+   * Closing leaves a running job running; closing a finished one clears it. */
   import { ApiError, post } from './api';
-  import Card from './Card.svelte';
   import Icon from './Icon.svelte';
   import { duration } from './format';
   import type { IceJob } from './types';
 
-  let { job, now, onchange }: { job: IceJob; now: number; onchange: (msg?: { cls: string; text: string }) => void } = $props();
+  let {
+    job,
+    user,
+    network,
+    now,
+    onclose,
+    onchange,
+  }: { job: IceJob | undefined; user: string; network: string; now: number; onclose: () => void; onchange: (msg?: { cls: string; text: string }) => void } = $props();
 
-  // Commands whose output is the point: their log is open from the start.
-  const READS = ['keys', 'node-id', 'status', 'doctor', 'check', 'backup', 'log-level'];
-  let open = $state<boolean | null>(null);
-  let showLog = $derived(open ?? (READS.includes(job.args[0]) || job.ok === false || !job.steps.length));
   let busy = $state(false);
   let logEl = $state<HTMLElement>();
+  let follow = $state(true);
 
   $effect(() => {
-    void job.log.length;
-    if (logEl && job.running) logEl.scrollTop = logEl.scrollHeight;
+    void job?.log.length;
+    if (logEl && follow) logEl.scrollTop = logEl.scrollHeight;
   });
+  function onScroll() {
+    if (logEl) follow = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
+  }
 
-  const phase = $derived(job.running ? 'running' : job.ok ? 'done' : 'failed');
-  const pill = $derived(job.running ? 'warn' : job.ok ? 'ok' : 'bad');
-  const secs = $derived(Math.max(0, now - job.started));
-  const elapsed = $derived(job.started ? (secs < 60 ? `${secs}s` : duration(secs)) : '');
+  const phase = $derived(!job ? 'starting' : job.running ? 'running' : job.ok ? 'done' : 'failed');
+  const pill = $derived(!job || job.running ? 'warn' : job.ok ? 'ok' : 'bad');
+  const secs = $derived(job?.started ? Math.max(0, now - job.started) : 0);
+  const elapsed = $derived(job?.started ? (secs < 60 ? `${secs}s` : duration(secs)) : '');
 
-  async function act(what: 'cancel' | 'dismiss') {
-    if (what === 'cancel' && !confirm(`Stop "${job.title}"? The tool stops where it is; run it again to finish.`)) return;
+  async function cancel() {
+    if (!job || !confirm(`Stop "${job.title}"? The tool stops where it is; run it again to finish.`)) return;
     busy = true;
     try {
-      await post(`/iceroot/${what}`, { user: job.user, network: job.network });
+      await post('/iceroot/cancel', { user, network });
       onchange();
     } catch (e) {
       onchange({ cls: 'bad', text: e instanceof ApiError ? e.message : String(e) });
@@ -38,61 +45,92 @@
     }
   }
 
+  async function close() {
+    if (job && !job.running) {
+      try {
+        await post('/iceroot/dismiss', { user, network });
+      } catch {
+        /* it stays listed; nothing to tell */
+      }
+      onchange();
+    }
+    onclose();
+  }
+
   const lineCls = (l: string) => (l.startsWith('==> ') ? 'step' : l.startsWith('error:') || l.startsWith('FAIL') ? 'bad' : l.startsWith('warning:') || l.startsWith('WARN') ? 'warn' : '');
 </script>
 
-<Card title={job.title} icon="updates" span={12}>
-  {#snippet extra()}
-    <span class="pill {pill}">{phase}</span>
-    {#if elapsed}<span class="faint small">{job.running ? elapsed : `${elapsed} ago`}</span>{/if}
-    {#if job.running}
-      <button class="ghost sm" disabled={busy} onclick={() => act('cancel')}>Stop</button>
-    {:else}
-      <button class="ghost sm" disabled={busy} onclick={() => act('dismiss')}>Dismiss</button>
-    {/if}
-  {/snippet}
-  <div class="cmd mono small"><span class="faint">{job.user}$</span> iceroot-node --network {job.network} {job.args.join(' ')}</div>
-  {#if job.steps.length}
-    <ol class="steps">
-      {#each job.steps as s}
-        <li class={s.state}>
-          <span class="mark">{#if s.state === 'running'}<span class="spin"></span>{:else if s.state === 'done'}✓{:else if s.state === 'warn'}!{:else}✕{/if}</span>
-          {s.title}
-        </li>
-      {/each}
-    </ol>
-  {/if}
-  {#if !job.running && job.ok === false}
-    <p class="bad-text small">{job.exit == null ? 'The job stopped before it finished.' : `Failed (exit ${job.exit}); the log says why.`}</p>
-  {/if}
-  {#if job.log.length}
-    <button class="link small" onclick={() => (open = !showLog)}>
-      <Icon name="chevron" size={12} />{showLog ? 'Hide' : 'Show'} output ({job.log.length} line{job.log.length === 1 ? '' : 's'})
-    </button>
-    {#if showLog}
-      <div class="log" bind:this={logEl}>{#each job.log as l}<div class={lineCls(l)}>{l || ' '}</div>{/each}</div>
-    {/if}
-  {/if}
-</Card>
+<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
+
+<div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && close()}>
+  <div class="panel">
+    <div class="head">
+      <div class="title"><Icon name="updates" size={16} /> {job?.title ?? 'Starting…'} <span class="faint">· {user} · {network}</span></div>
+      <span class="pill {pill}">{phase}</span>
+      {#if elapsed}<span class="faint small">{job?.running ? elapsed : `${elapsed} ago`}</span>{/if}
+      {#if job?.running}<button class="ghost sm" disabled={busy} onclick={cancel}>Stop</button>{/if}
+      <button class="ghost sm" onclick={close}><Icon name="x" size={15} /> Close</button>
+    </div>
+    <div class="cmd mono small"><span class="faint">{user}$</span> iceroot-node --network {network} {job?.args.join(' ') ?? ''}</div>
+    <div class="main">
+      {#if job?.steps.length}
+        <ol class="steps">
+          {#each job.steps as s}
+            <li class={s.state}>
+              <span class="mark">{#if s.state === 'running'}<span class="spin"></span>{:else if s.state === 'done'}✓{:else if s.state === 'warn'}!{:else}✕{/if}</span>
+              <span>{s.title}</span>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+      <div class="body" bind:this={logEl} onscroll={onScroll}>
+        {#if !job}
+          <div class="faint">Starting the job…</div>
+        {:else if !job.log.length}
+          <div class="faint">{job.running ? 'No output yet.' : 'No output.'}</div>
+        {:else}
+          {#each job.log as l}<div class={lineCls(l)}>{l || ' '}</div>{/each}
+        {/if}
+      </div>
+    </div>
+    <div class="foot small">
+      {#if job && !job.running && job.ok === false}
+        <span class="bad-text">{job.exit == null ? 'The job stopped before it finished.' : `Failed (exit ${job.exit}); the output says why.`}</span>
+      {:else if job?.running}
+        <span class="faint">Closing this leaves the job running; reopen it from the node's header.</span>
+      {:else if job}
+        <span class="ok-text">Finished.</span>
+      {/if}
+    </div>
+  </div>
+</div>
 
 <style>
-  .cmd { color: var(--muted); margin-bottom: 8px; overflow-wrap: anywhere; }
-  .small { font-size: 12px; }
-  .faint { color: var(--faint); }
-  .mono { font-family: var(--mono); }
-  .bad-text { color: var(--bad); margin: 6px 0 0; }
-  .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
-  .steps li { display: flex; align-items: center; gap: 9px; color: var(--muted); }
+  .backdrop { position: fixed; inset: 0; background: rgba(8, 9, 11, 0.6); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 50; }
+  .panel { width: min(1100px, calc(100vw - 40px)); height: min(720px, calc(100vh - 60px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; }
+  .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; margin-right: auto; min-width: 0; }
+  .title :global(svg) { color: var(--accent); }
+  .head button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .cmd { color: var(--muted); padding: 8px 14px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+  .main { flex: 1; min-height: 0; display: flex; }
+  .steps { list-style: none; margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 7px; font-size: 13px; width: 260px; flex: none; overflow: auto; border-right: 1px solid var(--border); }
+  .steps li { display: flex; align-items: flex-start; gap: 9px; color: var(--muted); }
   .steps li.running { color: var(--text); }
   .steps li.done .mark { color: var(--ok); }
   .steps li.warn .mark { color: var(--warn); }
   .steps li.failed { color: var(--bad); }
-  .mark { width: 16px; display: inline-grid; place-items: center; font-weight: 700; flex: none; }
+  .mark { width: 16px; height: 18px; display: inline-grid; place-items: center; font-weight: 700; flex: none; }
   .spin { width: 11px; height: 11px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .link { all: unset; cursor: pointer; color: var(--accent); display: inline-flex; align-items: center; gap: 4px; margin-top: 10px; }
-  .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 8px; max-height: 320px; overflow: auto; white-space: pre-wrap; color: var(--muted); }
-  .log .step { color: var(--accent); }
-  .log .warn { color: var(--warn); }
-  .log .bad { color: var(--bad); }
+  .body { flex: 1; min-width: 0; overflow: auto; padding: 8px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .body .step { color: var(--accent); }
+  .body .warn { color: var(--warn); }
+  .body .bad { color: var(--bad); }
+  .foot { padding: 8px 14px; border-top: 1px solid var(--border); min-height: 18px; }
+  .small { font-size: 12px; }
+  .faint { color: var(--faint); font-weight: 400; }
+  .mono { font-family: var(--mono); }
+  .bad-text { color: var(--bad); }
+  .ok-text { color: var(--ok); }
 </style>
