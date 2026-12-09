@@ -36,12 +36,22 @@
       })
       .catch((e) => (error = e.message));
 
+  /** Poll again now, at the rate that fits (after starting a job, so its output follows at once). */
+  let kick = () => {};
   onMount(() => {
     load();
     let t: ReturnType<typeof setTimeout>;
-    const tick = () => (t = setTimeout(() => load().finally(tick), ov?.job?.running ? 1500 : 10000));
+    let alive = true;
+    const tick = () => {
+      clearTimeout(t);
+      t = setTimeout(() => load().finally(() => alive && tick()), ov?.job?.running ? 1000 : 10000);
+    };
+    kick = tick;
     tick();
-    return () => clearTimeout(t);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
   });
 
   const jv = new JobView();
@@ -60,6 +70,7 @@
     }
     await load();
     jv.started();
+    kick();
   }
 
   function flash(cls: string, text: string) {
