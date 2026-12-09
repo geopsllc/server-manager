@@ -3,6 +3,9 @@
   import { api, ApiError, post } from '../lib/api';
   import { ago, time } from '../lib/format';
   import type { Jail, Me, Offender, SecEvent, SecurityOverview } from '../lib/types';
+  import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
+  import { JobView } from '../lib/jobview.svelte';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -105,6 +108,24 @@
       busy = null;
       load();
     }
+  }
+
+  const jv = new JobView();
+  /** Install or start fail2ban: a job, shown in the pop-up. */
+  async function setup(sure: string) {
+    if (!confirm(sure)) return;
+    jv.starting();
+    busy = 'setup';
+    try {
+      await post('/security/fail2ban/setup');
+    } catch (e) {
+      jv.refused();
+      flash('bad', e instanceof ApiError ? e.message : String(e));
+    } finally {
+      busy = null;
+    }
+    await load();
+    jv.started();
   }
 
   let f2b = $derived(ov?.fail2ban);
@@ -212,6 +233,7 @@
       </p>
     </div>
     <div class="head-right">
+    {#if ov?.fail2ban.job && jv.chip(ov.fail2ban.job)}<JobChip job={ov.fail2ban.job} onclick={() => jv.show()} />{/if}
     {#if ov}
       <button class="checks-btn" class:bad={nBad > 0} class:warn={!nBad && problems.length > 0} class:open={showChecks} onclick={() => (showChecks = !showChecks)} title="Security checks">
         <span class="dot" style:background={nBad ? 'var(--bad)' : problems.length ? 'var(--warn)' : 'var(--ok)'}></span>
@@ -413,22 +435,13 @@
           </p>
         </div>
         {#if admin && (!f2b.installed || !f2b.running)}
-          <button class="primary" disabled={!!busy || !!f2b.job?.running} onclick={() => run('setup', '/security/fail2ban/setup', undefined, f2b.installed ? 'Start fail2ban?' : 'Install fail2ban?\n\nIt starts with jails for SSH and Server Manager logins (5 failures in 10 minutes → banned for an hour) and for repeat offenders, and never bans this server\'s own LAN. Its bans are its own firewall rules; your ufw settings aren\'t changed.')}>
+          <button class="primary" disabled={!!busy || !!f2b.job?.running} onclick={() => setup(f2b.installed ? 'Start fail2ban?' : 'Install fail2ban?\n\nIt starts with jails for SSH and Server Manager logins (5 failures in 10 minutes → banned for an hour) and for repeat offenders, and never bans this server\'s own LAN. Its bans are its own firewall rules; your ufw settings aren\'t changed.')}>
             {f2b.installed ? 'Start fail2ban' : 'Install fail2ban'}
           </button>
         {/if}
       </div>
       {#if f2b.error}<p class="err small">{f2b.error}</p>{/if}
 
-      {#if f2b.job && (f2b.job.running || f2b.job.ok === false)}
-        <div class="panel job">
-          <header>
-            <strong>{f2b.job.title}</strong>
-            {#if f2b.job.running}<span class="pill accent">running</span>{:else}<span class="pill bad">failed</span>{/if}
-          </header>
-          <div class="log">{#each f2b.job.log.slice(-40) as l}<div class:cmd={l.startsWith('$ ')}>{l || ' '}</div>{/each}</div>
-        </div>
-      {/if}
 
       {#if f2b.running}
         <div class="panel">
@@ -539,6 +552,10 @@
   {/if}
 </div>
 
+{#if jv.open}
+  <JobPopup job={jv.shown(ov?.fail2ban.job)} title="fail2ban" onclose={() => jv.close(ov?.fail2ban.job)} />
+{/if}
+
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
@@ -622,10 +639,6 @@
   .ev .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pad { padding: 12px; margin: 0; }
 
-  .job { margin-bottom: 12px; }
-  .job header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
-  .log { font-family: var(--mono); font-size: 12px; line-height: 1.5; padding: 10px 14px; max-height: 240px; overflow: auto; color: var(--muted); white-space: pre-wrap; background: var(--bg-2); }
-  .log .cmd { color: var(--accent); }
   .banned { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   .banned strong { margin-right: 4px; }
   .chip { display: inline-flex; align-items: center; gap: 2px; font-size: 11.5px; padding: 1px 2px 1px 7px; border-radius: 5px; background: var(--surface-2); }
