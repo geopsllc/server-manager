@@ -30,15 +30,23 @@
         if (!ov) flash('bad', e.message);
       });
 
+  /** Poll again now, at the rate that fits (after starting a job, so its output follows at once). */
+  let kick = () => {};
   onMount(() => {
     load();
     let t: ReturnType<typeof setTimeout>;
+    let alive = true;
     const tick = () => {
+      clearTimeout(t);
       const fast = ov?.job?.running || (ov?.creating ?? []).some((c) => !c.error);
-      t = setTimeout(() => load().finally(tick), fast ? 1500 : 5000);
+      t = setTimeout(() => load().finally(() => alive && tick()), fast ? 1500 : 5000);
     };
+    kick = tick;
     tick();
-    return () => clearTimeout(t);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
   });
 
   function flash(cls: string, text: string) {
@@ -91,6 +99,7 @@
     }
     await load();
     jv.started();
+    kick();
   }
 
   const memText = (v: Vm) => (v.memory_used ? `${bytes(v.memory_used)} / ${v.memory.replace('GiB', ' GiB')}` : v.memory.replace('GiB', ' GiB'));

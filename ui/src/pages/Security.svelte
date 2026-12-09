@@ -76,12 +76,22 @@
       });
   };
 
+  /** Poll again now, at the rate that fits (after starting a job, so its output follows at once). */
+  let kick = () => {};
   onMount(() => {
     load();
     let t: ReturnType<typeof setTimeout>;
-    const tick = () => (t = setTimeout(() => load().finally(tick), ov?.fail2ban.job?.running ? 1500 : 30000));
+    let alive = true;
+    const tick = () => {
+      clearTimeout(t);
+      t = setTimeout(() => load().finally(() => alive && tick()), ov?.fail2ban.job?.running ? 1000 : 30000);
+    };
+    kick = tick;
     tick();
-    return () => clearTimeout(t);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
   });
 
   function setWindow(h: number) {
@@ -126,6 +136,7 @@
     }
     await load();
     jv.started();
+    kick();
   }
 
   let f2b = $derived(ov?.fail2ban);

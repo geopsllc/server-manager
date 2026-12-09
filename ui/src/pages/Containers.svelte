@@ -30,15 +30,23 @@
       .then((o) => (ov = o))
       .catch((e) => (ov = { engine: null, error: e.message, installed: true, install: null, containers: [], watchtower: null }));
 
+  /** Poll again now, at the rate that fits (after starting a job, so its output follows at once). */
+  let kick = () => {};
   onMount(() => {
     load();
     let t: ReturnType<typeof setTimeout>;
+    let alive = true;
     const tick = () => {
+      clearTimeout(t);
       // Faster while an install or a Watchtower run is in progress.
-      t = setTimeout(() => load().finally(tick), ov?.install?.running || ov?.watchtower?.run_now_active ? 1500 : 5000);
+      t = setTimeout(() => load().finally(() => alive && tick()), ov?.install?.running || ov?.watchtower?.run_now_active ? 1500 : 5000);
     };
+    kick = tick;
     tick();
-    return () => clearTimeout(t);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
   });
 
   function flash(cls: string, text: string) {
@@ -76,6 +84,7 @@
     }
     await load();
     jv.started();
+    kick();
   }
 
   const act = (c: Container, op: string) => {

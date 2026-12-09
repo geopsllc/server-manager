@@ -303,9 +303,28 @@ async fn apt_compute() -> Result<AptCache> {
 
 // ---------------- Jobs ----------------
 
-async fn unit_active() -> bool {
-    Command::new("/usr/bin/systemctl").args(["is-active", "--quiet", UNIT]).status().await.is_ok_and(|s| s.success())
+/// Whether the job's unit runs: `None` when systemd can't say. While systemd re-executes
+/// itself (its own package's trigger does this mid-upgrade) systemctl fails for a moment
+/// even for running units, and that must not read as "the job is gone".
+async fn unit_state() -> Option<bool> {
+    let o = Command::new("/usr/bin/systemctl").args(["show", "--property=ActiveState", "--value", UNIT]).output().await.ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    active_state(&String::from_utf8_lossy(&o.stdout))
 }
+
+fn active_state(s: &str) -> Option<bool> {
+    match s.trim() {
+        "active" | "activating" | "deactivating" | "reloading" | "refreshing" => Some(true),
+        "inactive" | "failed" => Some(false),
+        _ => None,
+    }
+}
+
+/// How many checks in a row must find the unit stopped (and no exit code in its log)
+/// before the job counts as stopped.
+const GONE_CHECKS: u32 = 4;
 
 fn claim(st: &State, title: &str) -> Result<()> {
     let mut j = st.job.lock().unwrap();
@@ -328,8 +347,12 @@ fn finish(st: &State, ok: bool, note: Option<&str>) {
 
 /// Run `cmds` one after another (stopping at the first failure) as the sm-software unit.
 pub(crate) async fn start(st: &'static State, title: &str, cmds: Vec<Vec<String>>) -> Result<String> {
-    if st.mock.is_none() && unit_active().await {
-        bail!("another software job is still running");
+    if st.mock.is_none() {
+        match unit_state().await {
+            Some(false) => {}
+            Some(true) => bail!("another software job is still running"),
+            None => bail!("systemd isn't answering right now; try again in a moment"),
+        }
     }
     claim(st, title)?;
     if let Some(m) = &st.mock {
@@ -387,16 +410,25 @@ fn script(title: &str, cmds: &[Vec<String>]) -> String {
 /// Follow the job's log file until it reports its exit code (or the unit is gone).
 fn watch(st: &'static State) {
     tokio::spawn(async move {
+        let mut gone = 0;
         loop {
             tokio::time::sleep(Duration::from_millis(800)).await;
             let read = || parse_log(&String::from_utf8_lossy(&std::fs::read(&st.log).unwrap_or_default()));
             let (title, mut lines, mut exit) = read();
-            if exit.is_none() && !unit_active().await {
-                (_, lines, exit) = read();
-                if exit.is_none() {
-                    set_log(st, &title, lines);
-                    finish(st, false, Some("The job stopped before it finished."));
-                    return;
+            if exit.is_none() {
+                // Stopped only when systemd says so several times running; "can't say" doesn't count.
+                gone = match unit_state().await {
+                    Some(false) => gone + 1,
+                    Some(true) => 0,
+                    None => gone,
+                };
+                if gone >= GONE_CHECKS {
+                    (_, lines, exit) = read();
+                    if exit.is_none() {
+                        set_log(st, &title, lines);
+                        finish(st, false, Some("The job stopped before it finished."));
+                        return;
+                    }
                 }
             }
             set_log(st, &title, lines);
@@ -424,7 +456,8 @@ pub async fn adopt(st: &'static State) {
     }
     let Ok(raw) = std::fs::read(&st.log) else { return };
     let (title, log, exit) = parse_log(&String::from_utf8_lossy(&raw));
-    let running = unit_active().await;
+    // Can't tell yet (systemd busy): follow it, the watcher decides.
+    let running = unit_state().await != Some(false);
     *st.job.lock().unwrap() = Some(SoftwareJob {
         title: if title.is_empty() { "Software update".into() } else { title },
         running,
@@ -624,6 +657,15 @@ fn mock_run(st: &'static State, m: &'static Mutex<Mock>, cmds: Vec<Vec<String>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_states() {
+        assert_eq!(active_state("active\n"), Some(true));
+        assert_eq!(active_state("deactivating"), Some(true));
+        assert_eq!(active_state("inactive\n"), Some(false));
+        assert_eq!(active_state("failed"), Some(false));
+        assert_eq!(active_state(""), None);
+    }
 
     #[test]
     fn parses_apt_output() {
