@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceUnit, IceValidator};
+use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceTbw, IceTbwStatus, IceUnit, IceValidator};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -80,6 +80,9 @@ fn net(name: &str) -> Option<&'static Net> {
     NETS.iter().find(|n| n.name == name)
 }
 
+/// A root-tbw status read: when (monotonic, unix seconds), the status, or why there's none.
+type TbwRead = (Instant, i64, Option<IceTbwStatus>, String);
+
 #[derive(Default)]
 struct Slow {
     version: Option<(SystemTime, String)>,
@@ -97,6 +100,8 @@ pub struct State {
     /// Job logs: <dir>/<user>-<network>.log.
     jobs_dir: PathBuf,
     firewall: Mutex<Option<(Instant, String)>>,
+    /// root-tbw status per account: when read, the status, or why there's none.
+    tbw: Mutex<HashMap<String, TbwRead>>,
     /// Preview: jobs that "run" for a while (key -> started, args).
     pub mock_jobs: Mutex<HashMap<String, (Instant, i64, Vec<String>)>>,
 }
@@ -104,7 +109,7 @@ pub struct State {
 impl State {
     pub fn new(mock: bool, state_dir: Option<&Path>) -> Self {
         let jobs_dir = state_dir.map(|d| d.join("iceroot")).unwrap_or_else(|| std::env::temp_dir().join("server-manager-mock-iceroot"));
-        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), mock_jobs: Default::default() }
+        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), tbw: Default::default(), mock_jobs: Default::default() }
     }
 }
 
@@ -224,6 +229,7 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> IceOv
         job,
         tool_version: tool_version(),
         jobs: jobs(st).await,
+        tbw: tbw_all(st).await,
         ..Default::default()
     };
     let fw = firewall_status(st).await;
@@ -1161,6 +1167,20 @@ mod tests {
     }
 
     #[test]
+    fn tbw_parse() {
+        let j = r#"{"version":"0.1.1","validator":{"name":"v","address":"tice1x","network":"testnet","chain_id":17668},"live":false,"running":true,
+            "indexed":{"height":10,"at":5000},"terms":{"share_bp":500,"days":1,"payout":"tice1x","interval_start":1,"interval_end":2,"window_end":3},
+            "pending_terms":null,"last_check":{"at":4000,"changes":0},"settling":1,"short_or_late":0,"in_flight":0,
+            "blocks":{"count":3,"scanned_height":10,"in_interval":1,"interval_payout":"5","recent":[{"height":9,"at":1,"round":2,"reward":"1","fee":"0","payout":"1"}]},
+            "intervals":[{"start":1,"end":2,"share_bp":500,"days":1,"status":"shadow","pool":"0","owed":"0","expected":"0","credited":"0","voters":0,"rounds":0,"note":null}],
+            "paid":{"count":0,"total":"0","fees":"0","failed":0,"pending":0},"payouts":[],"something_new":1}"#;
+        let s: IceTbwStatus = serde_json::from_str(j).unwrap();
+        assert_eq!((s.validator.name.as_str(), s.blocks.count, s.blocks.recent[0].height, s.terms.unwrap().share_bp, s.intervals[0].status.as_str()), ("v", 3, 9, 500, "shadow"));
+        assert!(tbw_error("error: unexpected argument '--json' found\n\nUsage: root-tbw status\n").contains("0.1.1"));
+        assert_eq!(tbw_error("Error: database has no validator_name: run  root-tbw init\n"), "database has no validator_name: run  root-tbw init");
+    }
+
+    #[test]
     fn titles() {
         let t = |v: &[&str]| title(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(t(&["restart", "relay"]), "Restart the relay");
@@ -1173,4 +1193,91 @@ mod tests {
         assert_eq!(state_get("ROLE=relay\nVALIDATOR_ADDRESS=tice1x\nROLE=forger\n", "ROLE"), "forger");
         assert_eq!(state_get("", "ROLE"), "");
     }
+}
+
+// ---------- root-tbw (reward sharing) ----------
+
+const TBW_EVERY: Duration = Duration::from_secs(30);
+const TBW_UNIT: &str = "root-tbw.service";
+
+/// Where root-tbw lives for an account: its config and binary.
+fn tbw_install(a: &Account) -> Option<(PathBuf, PathBuf)> {
+    let cfg = a.home.join(".root-tbw/config.toml");
+    if !cfg.is_file() {
+        return None;
+    }
+    let bin = [PathBuf::from("/usr/local/bin/root-tbw"), a.home.join(".local/bin/root-tbw")].into_iter().find(|p| p.is_file())?;
+    Some((cfg, bin))
+}
+
+/// "system" when /etc/systemd/system/root-tbw.service runs as this account, "user" for a
+/// rootless install's user unit, "" for none.
+fn tbw_service_kind(a: &Account) -> &'static str {
+    let sys = std::fs::read_to_string(format!("/etc/systemd/system/{TBW_UNIT}")).unwrap_or_default();
+    if sys.lines().any(|l| l.trim() == format!("User={}", a.name)) {
+        return "system";
+    }
+    if a.home.join(".config/systemd/user").join(TBW_UNIT).is_file() {
+        return "user";
+    }
+    ""
+}
+
+async fn tbw_all(st: &'static State) -> Vec<IceTbw> {
+    let mut out = vec![];
+    for a in candidates() {
+        let Some((cfg, bin)) = tbw_install(&a) else { continue };
+        let mut t = IceTbw { user: a.name.clone(), service: tbw_service_kind(&a).into(), ..Default::default() };
+        if !t.service.is_empty() {
+            let mut c = std::process::Command::new("systemctl");
+            if t.service == "user" {
+                c.args(["--user", "-M", &format!("{}@", a.name)]);
+            }
+            c.args(["show", "-p", "ActiveState,StateChangeTimestampMonotonic,NRestarts", TBW_UNIT]);
+            if let Ok(o) = output(c, Duration::from_secs(5)).await {
+                let text = String::from_utf8_lossy(&o.stdout).to_string();
+                let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string();
+                t.active = get("ActiveState");
+                t.restarts = get("NRestarts").parse().unwrap_or(0);
+                let (mono, up): (u64, u64) = (get("StateChangeTimestampMonotonic").parse().unwrap_or(0), uptime_us());
+                t.since = if mono > 0 && up > mono { now() - ((up - mono) / 1_000_000) as i64 } else { 0 };
+            }
+        }
+        let cached = st.tbw.lock().unwrap().get(&a.name).cloned();
+        if let Some((_, at, status, err)) = &cached {
+            (t.read_at, t.status, t.error) = (*at, status.clone(), err.clone());
+        }
+        if cached.as_ref().is_none_or(|c| c.0.elapsed() > TBW_EVERY) {
+            let a2 = a.clone();
+            spawn_once(st, format!("{}/tbw", a.name), async move {
+                let (status, err) = tbw_status(&a2, &cfg, &bin).await;
+                st.tbw.lock().unwrap().insert(a2.name.clone(), (Instant::now(), now(), status, err));
+            });
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// `root-tbw status --json`, as the account.
+async fn tbw_status(a: &Account, cfg: &Path, bin: &Path) -> (Option<IceTbwStatus>, String) {
+    let cfg = cfg.display().to_string();
+    let c = as_user(a, "", &bin.display().to_string(), &["--config", &cfg, "status", "--json"]);
+    match output(c, Duration::from_secs(20)).await {
+        Ok(o) if o.status.success() => match serde_json::from_slice::<IceTbwStatus>(&o.stdout) {
+            Ok(s) => (Some(s), String::new()),
+            Err(e) => (None, format!("couldn't read root-tbw's status: {e}")),
+        },
+        Ok(o) => (None, tbw_error(&String::from_utf8_lossy(&o.stderr))),
+        Err(e) => (None, format!("couldn't run root-tbw: {e:#}")),
+    }
+}
+
+/// A failed `status --json`, in a line for the page.
+fn tbw_error(stderr: &str) -> String {
+    if stderr.contains("--json") && (stderr.contains("unexpected argument") || stderr.contains("unrecognized")) {
+        return "This root-tbw is older than 0.1.1, which this page needs. Upgrade it with  root-tbw upgrade".into();
+    }
+    let line = strip_ansi(stderr).lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("Usage") && !l.starts_with("For more")).unwrap_or("").to_string();
+    if line.is_empty() { "root-tbw status failed".into() } else { line.trim_start_matches("Error: ").trim_start_matches("error: ").to_string() }
 }

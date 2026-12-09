@@ -3,7 +3,10 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Result};
-use proto::{IceChain, IceDoctor, IceLogLine, IceNode, IceOverview, IceUnit, IceValidator, SoftwareJob};
+use proto::{
+    IceChain, IceDoctor, IceLogLine, IceNode, IceOverview, IceTbw, IceTbwBlock, IceTbwBlocks, IceTbwCheck, IceTbwIndexed, IceTbwInterval, IceTbwPaid, IceTbwPayout, IceTbwStatus, IceTbwTerms, IceTbwValidator, IceUnit,
+    IceValidator, SoftwareJob,
+};
 
 use crate::iceroot::State;
 
@@ -30,6 +33,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
         missing_tools: vec![],
         job,
         jobs: jobs(st),
+        tbw: vec![tbw(t, height)],
         tool_version: crate::iceroot::TOOL.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).unwrap_or("").into(),
         nodes: vec![IceNode {
             user: "node".into(),
@@ -209,4 +213,84 @@ pub fn logs(roles: &[&str], cursor: &str, lines: u32) -> (Vec<IceLogLine>, Strin
     let skip = out.len().saturating_sub(lines.clamp(1, 2000) as usize);
     let out = out.split_off(skip);
     (out, (end * LINE_MS).to_string())
+}
+
+// ---------- root-tbw ----------
+
+const ROOT: u128 = 1_000_000_000_000_000_000;
+
+/// root-tbw beside the node: live, 5% daily, a block about every 53 rounds.
+fn tbw(t: i64, height: u64) -> IceTbw {
+    let day = 86_400_i64;
+    let start = t - t.rem_euclid(day) + 18 * 3600 - if t.rem_euclid(day) < 18 * 3600 { day } else { 0 };
+    let ms = |s: i64| s * 1000;
+    let amt = |r: f64| ((r * 1e6) as u128 * (ROOT / 1_000_000)).to_string();
+    let every = 53 * 8; // seconds between our blocks
+    let recent: Vec<IceTbwBlock> = (0..5)
+        .map(|i| {
+            let at = t - (t % every) - i * every;
+            IceTbwBlock { height: height as i64 - (t % every / 8) - i * 53, at: ms(at), round: (height as i64 - i * 53) / 53, reward: amt(2.0), fee: amt(0.0125 + 0.003 * i as f64), payout: amt(2.0125 + 0.003 * i as f64) }
+        })
+        .collect();
+    let in_interval = (t - start) / every;
+    let intervals = (0..7)
+        .map(|i| {
+            let s = start - (i + 1) * day;
+            let pool = 2.0125 * (day / every) as f64;
+            let owed = pool * 0.05;
+            let status = if i == 0 { "paying" } else { "settled" };
+            IceTbwInterval {
+                start: ms(s),
+                end: ms(s + day),
+                share_bp: 500,
+                days: 1,
+                status: status.into(),
+                pool: amt(pool),
+                owed: amt(owed),
+                expected: amt(owed),
+                credited: amt(if i == 0 { owed * 0.6 } else { owed }),
+                voters: 42 - i % 3,
+                rounds: if i == 0 { 1 } else { 1 + (i % 2) },
+                note: None,
+            }
+        })
+        .collect();
+    let payouts = (0..5)
+        .map(|i| IceTbwPayout {
+            id: 40 - i,
+            at: ms(start - i * day + 20 * 60),
+            mode: "live".into(),
+            status: if i == 0 { "pending" } else { "done" }.into(),
+            intervals: vec![ms(start - (i + 1) * day)],
+            total: amt(if i == 0 { 4.1 } else { 10.24 }),
+            fees: amt(0.004),
+            voters: 41,
+        })
+        .collect();
+    IceTbw {
+        user: "node".into(),
+        service: "system".into(),
+        active: "active".into(),
+        since: t - 2 * day - 3000,
+        restarts: 0,
+        error: String::new(),
+        read_at: t - 12,
+        status: Some(IceTbwStatus {
+            version: "0.1.1".into(),
+            validator: IceTbwValidator { name: "frostbyte".into(), address: "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5".into(), network: "testnet".into(), chain_id: 17668 },
+            live: true,
+            running: true,
+            indexed: IceTbwIndexed { height: Some(height), at: Some(ms(t - (t % 8))) },
+            terms: Some(IceTbwTerms { share_bp: 500, days: 1, payout: "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5".into(), interval_start: ms(start), interval_end: ms(start + day), window_end: ms(start + 2 * day) }),
+            pending_terms: None,
+            last_check: Some(IceTbwCheck { at: ms(t - 95), changes: 1 }),
+            settling: 1,
+            short_or_late: 0,
+            in_flight: 1,
+            blocks: IceTbwBlocks { count: 1_316, scanned_height: Some(height as i64), in_interval, interval_payout: amt(2.0125 * in_interval as f64), recent },
+            intervals,
+            paid: IceTbwPaid { count: 38, total: amt(389.12), fees: amt(0.152), failed: 0, pending: 1 },
+            payouts,
+        }),
+    }
 }

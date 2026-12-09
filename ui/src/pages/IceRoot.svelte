@@ -8,6 +8,7 @@
   import IceAction, { type IceKind, type IceTarget } from '../lib/IceAction.svelte';
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
+  import IceTbwCards from '../lib/IceTbw.svelte';
   import { bytes, duration } from '../lib/format';
   import type { IceJob, IceNode, IceOverview, Me } from '../lib/types';
 
@@ -56,6 +57,9 @@
   const busy = (n: IceNode) => !!jobOf(n)?.running;
   /** Jobs for an account and network with no node yet (an install). */
   let looseJobs = $derived(ov ? ov.jobs.filter((j) => !ov!.nodes.some((n) => key(n) === key(j))) : []);
+  const tbwOf = (n: IceNode) => (ov?.tbw ?? []).filter((t) => t.user === n.user && (!t.status || t.status.validator.network === n.network));
+  /** root-tbw on an account with no node here (a separate payout host). */
+  let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
   const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall });
 
   function open(kind: IceKind, n: IceNode | null, service?: 'start' | 'stop' | 'restart') {
@@ -141,6 +145,9 @@
     if (forgerRole(n) && f && f.active !== 'active') return { cls: 'bad', text: 'Forger stopped' };
     if (n.doctor && n.doctor.code >= 2) return { cls: 'bad', text: 'Doctor reports failures' };
     if (n.validator?.jailed) return { cls: 'bad', text: 'Validator jailed' };
+    const tb = tbwOf(n);
+    if (tb.some((t) => t.service && t.active !== 'active')) return { cls: 'bad', text: 'root-tbw stopped' };
+    if (tb.some((t) => (t.status?.short_or_late ?? 0) > 0)) return { cls: 'warn', text: 'root-tbw: interval short or late' };
     if (n.doctor?.code === 1) return { cls: 'warn', text: 'Doctor reports warnings' };
     return { cls: 'ok', text: 'Healthy' };
   }
@@ -319,6 +326,8 @@
             {/if}
           </Card>
 
+          {#each tbwOf(n) as t (t.user)}<IceTbwCards tbw={t} now={nowS} />{/each}
+
           <Card title="Manage" icon="services" span={12}>
             {#snippet extra()}{#if busy(n)}<span class="faint small">A job is running; its card is above.</span>{/if}{/snippet}
             <div class="groups">
@@ -362,6 +371,14 @@
             </div>
           </Card>
         </div>
+      </section>
+    {/each}
+  {/if}
+  {#if admin && looseTbw.length}
+    {#each looseTbw as t (t.user)}
+      <section class="node">
+        <div class="node-head"><h2><Icon name="users" size={17} /> {t.user} <span class="faint">· reward sharing</span></h2></div>
+        <div class="grid"><IceTbwCards tbw={t} now={nowS} /></div>
       </section>
     {/each}
   {/if}

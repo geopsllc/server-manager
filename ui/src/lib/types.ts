@@ -953,4 +953,35 @@ export interface IceOverview {
   job: SoftwareJob | null;
   tool_version: string;
   jobs: IceJob[];
+  tbw?: IceTbw[];
+}
+
+/** root-tbw under one account. Amounts are base-unit strings (18 decimals), times unix ms. */
+export interface IceTbw {
+  user: string;
+  service: string;
+  active: string;
+  since: number;
+  restarts: number;
+  error: string;
+  read_at: number;
+  status: IceTbwStatus | null;
+}
+
+export interface IceTbwStatus {
+  version: string;
+  validator: { name: string; address: string; network: string; chain_id: number };
+  live: boolean;
+  running: boolean;
+  indexed: { height: number | null; at: number | null };
+  terms: { share_bp: number; days: number; payout: string; interval_start: number; interval_end: number; window_end: number } | null;
+  pending_terms: { share_bp: number; days: number; payout: string; effective: number } | null;
+  last_check: { at: number; changes: number } | null;
+  settling: number;
+  short_or_late: number;
+  in_flight: number;
+  blocks: { count: number; scanned_height: number | null; in_interval: number; interval_payout: string; recent: { height: number; at: number; round: number; reward: string; fee: string; payout: string }[] };
+  intervals: { start: number; end: number; share_bp: number; days: number; status: string; pool: string; owed: string; expected: string; credited: string; voters: number; rounds: number; note: string | null }[];
+  paid: { count: number; total: string; fees: string; failed: number; pending: number };
+  payouts: { id: number; at: number; mode: string; status: string; intervals: number[]; total: string; fees: string; voters: number }[];
 }

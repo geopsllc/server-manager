@@ -1901,6 +1901,151 @@ pub struct IceOverview {
     pub tool_version: String,
     /// Node tool jobs, running or last finished, one per account and network.
     pub jobs: Vec<IceJob>,
+    /// root-tbw reward sharing, one per account that has it.
+    #[serde(default)]
+    pub tbw: Vec<IceTbw>,
+}
+
+/// root-tbw under one account: its service, and `root-tbw status --json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceTbw {
+    pub user: String,
+    /// "system" (a system unit with User=), "user" (rootless) or "" (no service).
+    pub service: String,
+    pub active: String,
+    /// Unix seconds of the last state change.
+    pub since: i64,
+    pub restarts: u32,
+    /// Why there's no status (an old root-tbw, or the command failed).
+    pub error: String,
+    /// Unix seconds when the status was read.
+    pub read_at: i64,
+    pub status: Option<IceTbwStatus>,
+}
+
+/// `root-tbw status --json` (0.1.1 and later). Amounts are base-unit strings, times unix ms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwStatus {
+    pub version: String,
+    pub validator: IceTbwValidator,
+    pub live: bool,
+    pub running: bool,
+    pub indexed: IceTbwIndexed,
+    pub terms: Option<IceTbwTerms>,
+    pub pending_terms: Option<IceTbwPending>,
+    pub last_check: Option<IceTbwCheck>,
+    pub settling: i64,
+    pub short_or_late: i64,
+    pub in_flight: i64,
+    pub blocks: IceTbwBlocks,
+    pub intervals: Vec<IceTbwInterval>,
+    pub paid: IceTbwPaid,
+    pub payouts: Vec<IceTbwPayout>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwValidator {
+    pub name: String,
+    pub address: String,
+    pub network: String,
+    pub chain_id: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwIndexed {
+    pub height: Option<u64>,
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwTerms {
+    pub share_bp: u32,
+    pub days: u32,
+    pub payout: String,
+    pub interval_start: i64,
+    pub interval_end: i64,
+    pub window_end: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwPending {
+    pub share_bp: u32,
+    pub days: u32,
+    pub payout: String,
+    pub effective: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwCheck {
+    pub at: i64,
+    pub changes: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwBlocks {
+    pub count: i64,
+    pub scanned_height: Option<i64>,
+    pub in_interval: i64,
+    pub interval_payout: String,
+    pub recent: Vec<IceTbwBlock>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwBlock {
+    pub height: i64,
+    pub at: i64,
+    pub round: i64,
+    pub reward: String,
+    pub fee: String,
+    pub payout: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwInterval {
+    pub start: i64,
+    pub end: i64,
+    pub share_bp: u32,
+    pub days: u32,
+    pub status: String,
+    pub pool: String,
+    pub owed: String,
+    pub expected: String,
+    pub credited: String,
+    pub voters: i64,
+    pub rounds: i64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwPaid {
+    pub count: i64,
+    pub total: String,
+    pub fees: String,
+    pub failed: i64,
+    pub pending: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwPayout {
+    pub id: i64,
+    pub at: i64,
+    pub mode: String,
+    pub status: String,
+    pub intervals: Vec<i64>,
+    pub total: String,
+    pub fees: String,
+    pub voters: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
