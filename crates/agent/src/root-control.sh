@@ -618,6 +618,122 @@ forger_relays_json() {
     jq -c '[.forger.plugins[]? | select(.package == "heartwood-forger") | .options.relays // []][0] // []' "$CONF_DIR/app.json"
 }
 
+# ------------------------------------------------------------ shell alias -
+
+# Like core-control's ccontrol: on a run from a terminal, ~/.bashrc gets an
+# `rcontrol` alias for this script and a source line for tab completion of
+# every command and option. Runs without a terminal (Server Manager jobs,
+# cron, pipes) and copies outside $HOME never touch ~/.bashrc.
+ALIAS_NAME=rcontrol
+BASHRC_BEGIN='# >>> root-control >>>'
+BASHRC_END='# <<< root-control <<<'
+
+completion_file() { printf '%s' "$HOME/.config/root-control/completion.bash"; }
+
+completion_script() {
+    cat <<'EOF'
+# Tab completion for root-control / rcontrol. Written by root-control; it is
+# rewritten when the tool's options change.
+_root_control() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    local i=1 cmd='' cmd_i=0
+    while [ "$i" -lt "$COMP_CWORD" ]; do
+        case "${COMP_WORDS[i]}" in
+            --network) i=$((i + 2)); continue ;;
+            -y|--yes|--network=*) i=$((i + 1)); continue ;;
+            *) cmd=${COMP_WORDS[i]}; cmd_i=$i; break ;;
+        esac
+    done
+    COMPREPLY=()
+    if [ "$prev" = --network ]; then
+        COMPREPLY=($(compgen -W "testnet mainnet" -- "$cur")); return 0
+    fi
+    if [ -z "$cmd" ]; then
+        COMPREPLY=($(compgen -W "check install-relay install-forger-host node-id allow-forger consensus-key keys configure-forger forger-first-start forger-enable status logs log-level start stop restart upgrade backup fix-perms doctor doctor-ignore alias help version --network --yes --help --version" -- "$cur"))
+        return 0
+    fi
+    local n=$((COMP_CWORD - cmd_i)) words=''
+    case "$cmd" in
+        install-relay|install|install-forger-host)
+            [ "$prev" = --tag ] || words="--tag" ;;
+        upgrade)
+            case "$prev" in --tag|--sync-wait) ;; *) words="--tag --backup-db --sync-wait" ;; esac ;;
+        status) words="--doctor" ;;
+        logs) words="relay forger first" ;;
+        start|stop|restart) [ "$n" -eq 1 ] && words="relay forger all" ;;
+        log-level) words="debug info notice warning error critical alert emergency --file --all --no-restart" ;;
+        doctor-ignore)
+            words="--remove $("$HOME/.local/bin/heartwood" doctor checks 2>/dev/null | awk '{print $1}')" ;;
+        configure-forger)
+            case "$prev" in --address|--relay) ;; *) words="--address --relay --force" ;; esac ;;
+        forger-enable) words="--force" ;;
+        allow-forger) [ "$n" -eq 2 ] && words="remove" ;;
+        alias) [ "$n" -eq 1 ] && words="remove" ;;
+        doctor)
+            case "$prev" in
+                --role) words="relay forger all" ;;
+                --profile) words="default onboarding" ;;
+                --fail-on) words="warn fail" ;;
+                --check) words="$("$HOME/.local/bin/heartwood" doctor checks 2>/dev/null | awk '{print $1}')" ;;
+                --window|--validator|--token) ;;
+                *) words="checks explain --role --check --profile --window --validator --json --show-addresses --hide-identity --fail-on" ;;
+            esac ;;
+    esac
+    [ -n "$words" ] && COMPREPLY=($(compgen -W "$words" -- "$cur"))
+    return 0
+}
+complete -F _root_control root-control rcontrol
+EOF
+}
+
+# shell_setup [quiet]: add the alias block and refresh the completion file.
+shell_setup() {
+    local quiet=${1:-} self rc=$HOME/.bashrc cf tmp
+    self=$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) || return 0
+    case "$self" in "$HOME"/*) ;; *) return 0 ;; esac
+    plain_path "$self" || return 0
+    cf=$(completion_file)
+    mkdir -p "$(dirname "$cf")"; chmod 700 "$(dirname "$cf")"
+    tmp=$(mktemp "$cf.XXXXXX")
+    completion_script > "$tmp"
+    if cmp -s "$tmp" "$cf"; then rm -f -- "${tmp:?}"; else chmod 600 "$tmp"; mv -f "$tmp" "$cf"; fi
+    [ -f "$rc" ] || touch "$rc"
+    if grep -qxF "$BASHRC_BEGIN" "$rc" && grep -qxF "alias $ALIAS_NAME=$self" "$rc"; then
+        [ -n "$quiet" ] || ok "the $ALIAS_NAME alias and tab completion are set up in $rc"
+        return 0
+    fi
+    shell_unsetup quiet
+    {
+        printf '%s\n' "$BASHRC_BEGIN"
+        printf 'alias %s=%s\n' "$ALIAS_NAME" "$self"
+        printf '[ -f %s ] && . %s\n' "$cf" "$cf"
+        printf '%s\n' "$BASHRC_END"
+    } >> "$rc"
+    ok "added the $ALIAS_NAME alias and tab completion to $rc (new shells; now: source ~/.bashrc)"
+}
+
+# shell_unsetup [quiet]: remove the alias block and the completion file.
+shell_unsetup() {
+    local rc=$HOME/.bashrc tmp
+    if [ -f "$rc" ] && grep -qxF "$BASHRC_BEGIN" "$rc"; then
+        tmp=$(mktemp "$rc.XXXXXX")
+        awk -v b="$BASHRC_BEGIN" -v e="$BASHRC_END" '$0 == b {skip = 1; next} $0 == e {skip = 0; next} !skip' "$rc" > "$tmp"
+        chmod --reference="$rc" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+        mv -f "$tmp" "$rc"
+    fi
+    [ -n "${1:-}" ] && return 0
+    rm -f -- "$(completion_file)"
+    ok "removed the $ALIAS_NAME alias and tab completion (open a new shell, or: unalias $ALIAS_NAME)"
+}
+
+cmd_alias() {
+    case "${1:-}" in
+        '') shell_setup ;;
+        remove) shell_unsetup ;;
+        *) die "usage: root-control alias [remove]" ;;
+    esac
+}
+
 # ----------------------------------------------------------------- commands -
 
 cmd_check() {
@@ -1352,6 +1468,10 @@ Manage:
                               always show); no CHECK lists the hidden ones
   doctor [ARGS]               heartwood doctor --network $NET [ARGS]
 
+Shell:
+  alias [remove]              add (or remove) the rcontrol alias and tab completion
+                              in ~/.bashrc; done automatically on a terminal run
+
 Environment: ROOT_CONTROL_NETWORK, ROOT_CONTROL_NODE_PASS, ROOT_CONTROL_CONSENSUS_PASS,
              ROOT_CONTROL_FIREWALL=skip, NO_COLOR (older ICEROOT_* names still work)
 EOF
@@ -1369,6 +1489,10 @@ main() {
             *) break ;;
         esac
     done
+    # Interactive runs keep the rcontrol alias and completion current.
+    if [ "$(id -u)" -ne 0 ] && [ -t 0 ] && [ -t 1 ] && [ "${1:-}" != alias ]; then
+        shell_setup quiet || true
+    fi
     if [ "${SHOW_HELP:-0}" = 1 ] || [ $# -eq 0 ]; then
         # Help must work anywhere, also for the mainnet placeholder.
         P2P_PORT=17668; ADDR_HRP=tice
@@ -1400,6 +1524,7 @@ main() {
         fix-perms) cmd_fix_perms ;;
         doctor) cmd_doctor "$@" ;;
         doctor-ignore) cmd_doctor_ignore "$@" ;;
+        alias) cmd_alias "$@" ;;
         *) die "unknown command '$cmd' (root-control --help)" ;;
     esac
 }
