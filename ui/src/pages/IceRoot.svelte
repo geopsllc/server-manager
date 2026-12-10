@@ -356,27 +356,8 @@
             </dl>
           </Card>
 
-          <Card title="Doctor" icon="activity" span={6}>
-            {#snippet extra()}<button class="ghost sm" disabled={busy(n)} onclick={() => quick(n, ['doctor'])}>Run now</button>{/snippet}
-            {#if n.doctor}
-              <div class="vhead"><span class="pill {doctorCls(n.doctor.code)}">{doctorText(n.doctor.code)}</span><span class="muted small">{n.doctor.summary}</span><span class="faint small">· {since(n.doctor.at)} ago</span></div>
-              {#if n.doctor.lines.length}
-                <div class="log small">
-                  {#each n.doctor.lines as l}
-                    <div class="dline" class:bad-text={l.startsWith('FAIL')} class:warn-text={l.startsWith('WARN')}>
-                      <span>{l}</span>
-                      {#if admin && warnId(l)}<button class="ghost xs" disabled={busy(n)} title="Leave this check's warnings out on this host (root-control doctor-ignore). Failures always show." onclick={() => quick(n, ['doctor-ignore', warnId(l)])}>Hide</button>{/if}
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-            {:else}
-              <p class="muted small">{n.binary ? 'Running heartwood doctor in the background…' : 'Heartwood is not installed.'}</p>
-            {/if}
-          </Card>
-
           {#each tbwOf(n) as t (t.user)}
-            <IceTbwCards tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
+            <IceTbwCards part="main" tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
           {:else}
             {#if admin && !(ov?.tbw ?? []).some((t) => t.user === n.user)}
               <Card title="Reward sharing" icon="users" span={6}>
@@ -385,6 +366,29 @@
               </Card>
             {/if}
           {/each}
+
+          <Card title="Doctor" icon="activity" span={12}>
+            {#snippet extra()}<button class="ghost sm" disabled={busy(n)} onclick={() => quick(n, ['doctor'])}>Run now</button>{/snippet}
+            {#if n.doctor}
+              {@const probs = n.doctor.lines.filter((l) => l.trim())}
+              <div class="vhead tight"><span class="pill {doctorCls(n.doctor.code)}">{doctorText(n.doctor.code)}</span><span class="muted small">{n.doctor.summary}</span><span class="faint small">· {since(n.doctor.at)} ago</span></div>
+              {#if probs.length}
+                <div class="log small dlog">
+                  {#each probs.slice(0, 5) as l}
+                    <div class="dline" class:bad-text={l.startsWith('FAIL')} class:warn-text={l.startsWith('WARN')}>
+                      <span>{l}</span>
+                      {#if admin && warnId(l)}<button class="ghost xs" disabled={busy(n)} title="Leave this check's warnings out on this host (root-control doctor-ignore). Failures always show." onclick={() => quick(n, ['doctor-ignore', warnId(l)])}>Hide</button>{/if}
+                    </div>
+                  {/each}
+                  {#if probs.length > 5}<div class="faint">and {probs.length - 5} more: Run now shows them all</div>{/if}
+                </div>
+              {/if}
+            {:else}
+              <p class="muted small">{n.binary ? 'Running heartwood doctor in the background…' : 'Heartwood is not installed.'}</p>
+            {/if}
+          </Card>
+
+          {#each tbwOf(n) as t (t.user)}<IceTbwCards part="details" tbw={t} now={nowS} />{/each}
 
           <Card title="Manage" icon="services" span={12}>
             {#snippet extra()}
@@ -523,6 +527,8 @@
   .head-right { display: flex; align-items: center; gap: 10px; }
   .jobbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
   .dline { display: flex; align-items: flex-start; gap: 8px; }
+  .dlog { max-height: none; overflow: visible; }
+  .vhead.tight { margin-bottom: 0; }
   .dline span { flex: 1; min-width: 0; }
   .dline .xs { flex: none; font-size: 11px; padding: 0 8px; line-height: 18px; font-family: var(--font, inherit); }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

@@ -12,8 +12,11 @@
     busy = false,
     run,
     ondialog,
+    part = 'all',
   }: {
     tbw: IceTbw;
+    /** The status card ('main'), the blocks/intervals/payouts cards ('details'), or both. */
+    part?: 'all' | 'main' | 'details';
     now: number;
     admin?: boolean;
     /** A job runs for this account: the buttons wait. */
@@ -51,6 +54,7 @@
   const indexedAge = $derived(s?.indexed.at ? Math.max(0, nowMs - s.indexed.at) / 1000 : null);
 </script>
 
+{#if part !== 'details'}
 <Card title="Reward sharing" icon="users" span={6}>
   {#snippet extra()}
     <span class="faint small">{tbw.user}</span>
@@ -102,8 +106,9 @@
     </div>
   {/if}
 </Card>
+{/if}
 
-{#if s}
+{#if s && part !== 'main'}
   <Card title="Blocks processed" icon="activity" span={6}>
     <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks</span></div>
     <dl>
