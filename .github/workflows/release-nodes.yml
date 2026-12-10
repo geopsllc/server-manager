@@ -1,0 +1,94 @@
+# Builds of the nodes branch: push a tag like nodes-v0.4.9-1 (the version part matching
+# Cargo.toml, then a build number) to build the Linux x86_64 binaries, with the UI
+# embedded, and publish them as a pre-release that is never marked latest, so
+# tools/get.sh keeps installing regular releases unless asked for this one:
+#
+#   curl -fsSL https://raw.githubusercontent.com/geopsllc/server-manager/main/tools/get.sh | sudo bash -s -- --version nodes-v0.4.9-1
+name: Release (nodes)
+
+on:
+  push:
+    tags: ["nodes-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches Cargo.toml
+        run: |
+          want=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          ver=${GITHUB_REF_NAME#nodes-v}
+          ver=${ver%-*}
+          case "$GITHUB_REF_NAME" in
+            "nodes-v$want"-[0-9]*) ;;
+            *) echo "tag $GITHUB_REF_NAME should be nodes-v$want-N (Cargo.toml says $want, the tag $ver)"; exit 1 ;;
+          esac
+
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libpam0g-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI
+        working-directory: ui
+        run: npm ci --no-audit --no-fund && npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build binaries
+        run: cargo build --release --locked -p server-manager-agent -p server-manager-web
+
+      - name: Package
+        run: |
+          d=dist/server-manager
+          mkdir -p "$d"
+          cp target/release/server-manager-agent target/release/server-manager-web "$d/"
+          cp -r packaging "$d/"
+          cp LICENSE README.md "$d/"
+          f=server-manager-linux-x86_64.tar.gz
+          tar -C dist -czf "dist/$f" server-manager
+          (cd dist && sha256sum "$f" > "$f.sha256")
+
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/server-manager-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x86_64
+          path: dist/server-manager-linux-*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Build of the nodes branch at ${GITHUB_SHA::7}, Linux x86_64 only. Not a regular release. Install or update with:
+
+              curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/tools/get.sh | sudo bash -s -- --version $GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --prerelease --latest=false --notes "$notes"
