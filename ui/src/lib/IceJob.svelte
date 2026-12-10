@@ -57,6 +57,13 @@
     onclose();
   }
 
+  /** The command line the job runs, as the account would type it. */
+  function cmdline(args: string[]): string {
+    const rc = (a: string[]) => `~/root-control/root-control --network ${network} ${a.join(' ')}`.trim();
+    if (args[0] !== 'tool-install') return rc(args);
+    const clone = 'git clone https://github.com/geopsllc/root-control ~/root-control && ~/root-control/root-control alias';
+    return args.length > 1 ? `${clone} && ${rc(args.slice(1))}` : clone;
+  }
   const lineCls = (l: string) => (l.startsWith('==> ') ? 'step' : l.startsWith('error:') || l.startsWith('FAIL') ? 'bad' : l.startsWith('warning:') || l.startsWith('WARN') ? 'warn' : '');
 </script>
 
@@ -71,7 +78,7 @@
       {#if job?.running}<button class="ghost sm" disabled={busy} onclick={cancel}>Stop</button>{/if}
       <button class="ghost sm" onclick={close}><Icon name="x" size={15} /> Close</button>
     </div>
-    <div class="cmd mono small"><span class="faint">{user}$</span> root-control --network {network} {job?.args.join(' ') ?? ''}</div>
+    <div class="cmd mono small"><span class="faint">{user}$</span> {cmdline(job?.args ?? [])}</div>
     <div class="main">
       {#if job?.steps.length}
         <ol class="steps">

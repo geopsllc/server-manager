@@ -5,13 +5,31 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Result};
 use proto::{
     IceChain, IceDoctor, IceLogLine, IceNode, IceOverview, IceTbw, IceTbwBlock, IceTbwBlocks, IceTbwCheck, IceTbwIndexed, IceTbwInterval, IceTbwPaid, IceTbwPayout, IceTbwStatus, IceTbwTerms, IceTbwValidator, IceUnit,
-    IceValidator, SoftwareJob,
+    IceUpdates, IceValidator, IceVersion, SoftwareJob,
 };
 
 use crate::iceroot::State;
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Has a job with these arguments run to its end?
+fn ran(st: &State, args: &[&str]) -> bool {
+    st.mock_ran.lock().unwrap().iter().any(|(t, a)| a.iter().map(String::as_str).eq(args.iter().copied()) && t.elapsed().as_secs_f32() >= script(a).len() as f32 * STEP_SECS)
+}
+
+/// root-control and Heartwood: both have an update until the page runs it.
+fn updates(st: &State, t: i64) -> IceUpdates {
+    let v = |installed: &str, available: &str| IceVersion {
+        installed: installed.into(),
+        available: available.into(),
+        state: if installed == available { "current" } else { "update" }.into(),
+        note: String::new(),
+    };
+    let tool = if ran(st, &["update", "self"]) { "0.1.1 (7c41d2e)" } else { "0.1.0 (0f96bed)" };
+    let hw = if ran(st, &["update", "core"]) { "v0.1.0-testnet.4" } else { "v0.1.0-testnet.3" };
+    IceUpdates { at: t - 300, tool: v(tool, "0.1.1 (7c41d2e)"), heartwood: v(hw, "v0.1.0-testnet.4"), error: String::new() }
 }
 
 pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
@@ -34,7 +52,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
         job,
         jobs: jobs(st),
         tbw: vec![tbw(t, height)],
-        tool_version: crate::iceroot::TOOL.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).unwrap_or("").into(),
+        tool_users: vec!["node".into()],
         nodes: vec![IceNode {
             user: "node".into(),
             network: "testnet".into(),
@@ -91,6 +109,8 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
             forger_relays: vec!["127.0.0.1:17668".into()],
             firewall: "open".into(),
             p2p_port: 17668,
+            tool: if ran(st, &["update", "self"]) { "0.1.1" } else { "0.1.0" }.into(),
+            updates: Some(updates(st, t)),
         }],
     }
 }
@@ -101,7 +121,28 @@ const STEP_SECS: f32 = 1.5;
 
 /// The steps a command walks through, with a line of output for each.
 fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
+    if args.first().is_some_and(|a| a == "tool-install") {
+        let mut v = vec![
+            ("Cloning https://github.com/geopsllc/root-control into ~/root-control", "Cloning into '/home/alice/root-control'..."),
+            ("Adding the rcontrol alias and tab completion to ~/.bashrc", "added the rcontrol alias and tab completion to ~/.bashrc"),
+        ];
+        v.extend(if args.len() > 1 { script(&args[1..]) } else { vec![("Version", "root-control 0.1.1")] });
+        return v;
+    }
     match args.first().map(String::as_str).unwrap_or("") {
+        "update" => match args.get(1).map(String::as_str) {
+            Some("self") => vec![("Update root-control", "updated 0f96bed -> 7c41d2e\n    7c41d2e status: show the doctor's hidden checks")],
+            Some("core") => vec![
+                ("Downloading the release", "signature and hashes good"),
+                ("Stopping the forger", "stopped"),
+                ("Stopping the relay", "stopped"),
+                ("Replacing the binary", "v0.1.0-testnet.4"),
+                ("Starting the relay", "running"),
+                ("Waiting for sync", "synced"),
+                ("Starting the forger", "running"),
+            ],
+            _ => vec![("Versions (testnet)", "    root-control  installed 0.1.0 (0f96bed)        available 0.1.1 (7c41d2e)        update available: root-control update self\n    heartwood     installed v0.1.0-testnet.3       available v0.1.0-testnet.4       update available: root-control update core")],
+        },
         "install-relay" => vec![
             ("Checking the host", "x86-64, systemd 257, curl jq gpg tar present"),
             ("Downloading v0.1.0-testnet.1", "SHA256SUMS signature good; archive hashes match"),
@@ -122,15 +163,6 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         "configure-forger" => vec![("Writing validators.json", "key id matches the registered consensus key"), ("Pointing the forger at its relays", "127.0.0.1:17668")],
         "forger-first-start" => vec![("Checking the registration", "validator is registered"), ("Starting heartwood-testnet-forger-first.service", "running")],
         "forger-enable" => vec![("Stopping the first-start unit", "stopped"), ("Installing the forger service", "heartwood-testnet-forger.service enabled")],
-        "upgrade" => vec![
-            ("Downloading the release", "signature and hashes good"),
-            ("Stopping the forger", "stopped"),
-            ("Stopping the relay", "stopped"),
-            ("Replacing the binary", "4.3.1-heartwood.0.1.0"),
-            ("Starting the relay", "running"),
-            ("Waiting for sync", "synced"),
-            ("Starting the forger", "running"),
-        ],
         "doctor" => vec![("Running heartwood doctor", "ok   host.resources\nok   keys.perms\nok   peers.reachable\nSummary: 18 ok, 0 warn, 0 fail")],
         "check" => vec![("Checking the host", "all tools present"), ("Checking the network", "seeds reachable")],
         "start" | "stop" | "restart" => vec![("Relay", "done"), ("Forger", "done")],
@@ -149,6 +181,7 @@ pub fn start_job(st: &State, user: &str, network: &str, args: Vec<String>, title
             bail!("another job is still running for {user} on {network}");
         }
     }
+    st.mock_ran.lock().unwrap().push((Instant::now(), args.clone()));
     jobs.insert(key, (Instant::now(), now(), args));
     Ok(format!("{title}…"))
 }

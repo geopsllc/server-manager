@@ -918,6 +918,10 @@ export interface IceNode {
   /** P2P port in ufw: open | closed | inactive | none. */
   firewall: string;
   p2p_port: number;
+  /** root-control's version for the account ("" = not installed). */
+  tool?: string;
+  /** `root-control update`, checked in the background. */
+  updates?: IceUpdates | null;
 }
 
 export interface IceStep {
@@ -951,7 +955,8 @@ export interface IceOverview {
   missing_tools: string[];
   nodes: IceNode[];
   job: SoftwareJob | null;
-  tool_version: string;
+  /** Accounts with root-control installed (~/root-control). */
+  tool_users?: string[];
   jobs: IceJob[];
   tbw?: IceTbw[];
 }
@@ -984,4 +989,19 @@ export interface IceTbwStatus {
   intervals: { start: number; end: number; share_bp: number; days: number; status: string; pool: string; owed: string; expected: string; credited: string; voters: number; rounds: number; note: string | null }[];
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
   payouts: { id: number; at: number; mode: string; status: string; intervals: number[]; total: string; fees: string; voters: number }[];
+}
+
+export interface IceVersion {
+  installed: string;
+  available: string;
+  /** current | update | unknown | other (then note says why) */
+  state: string;
+  note: string;
+}
+
+export interface IceUpdates {
+  at: number;
+  tool: IceVersion;
+  heartwood: IceVersion;
+  error: string;
 }

@@ -287,8 +287,9 @@ pub enum Request {
     Processes { session: SessionToken },
     /// Heartwood nodes on this host: live status of each.
     IceOverview { session: SessionToken },
-    /// Run one of the bundled node tool's commands as the node's account, in the
-    /// background (its own systemd unit). `passphrase`, for `pass_kind` "node" or
+    /// Run one of root-control's commands as the node's account (its own copy in
+    /// ~/root-control; `tool-install` clones it first), in the background (its own
+    /// systemd unit). `passphrase`, for `pass_kind` "node" or
     /// "consensus": written to that passphrase file first (else the tool makes one).
     IceJob {
         session: SessionToken,
@@ -1898,7 +1899,9 @@ pub struct IceOverview {
     pub nodes: Vec<IceNode>,
     /// The software job (installing tools), if one runs or just ran.
     pub job: Option<SoftwareJob>,
-    pub tool_version: String,
+    /// Accounts with root-control installed (a git clone in ~/root-control).
+    #[serde(default)]
+    pub tool_users: Vec<String>,
     /// Node tool jobs, running or last finished, one per account and network.
     pub jobs: Vec<IceJob>,
     /// root-tbw reward sharing, one per account that has it.
@@ -2112,6 +2115,32 @@ pub struct IceNode {
     /// ufw and the P2P port: open | closed | inactive (ufw off) | none (no ufw).
     pub firewall: String,
     pub p2p_port: u16,
+    /// The account's root-control version ("" = not installed in ~/root-control).
+    #[serde(default)]
+    pub tool: String,
+    /// `root-control update`: installed and available versions, checked in the background.
+    #[serde(default)]
+    pub updates: Option<IceUpdates>,
+}
+
+/// What `root-control update` reported for one node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceUpdates {
+    /// Unix seconds of the check.
+    pub at: i64,
+    pub tool: IceVersion,
+    pub heartwood: IceVersion,
+    /// Why there's no report (the check failed).
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceVersion {
+    pub installed: String,
+    pub available: String,
+    /// current | update | unknown | other (then `note` says why)
+    pub state: String,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

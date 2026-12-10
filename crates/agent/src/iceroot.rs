@@ -1,6 +1,7 @@
 //! Heartwood (IceRoot) nodes: live status of every node on this host, and the
-//! bundled node tool (`root-control.sh`), run as the node's own account in a
-//! PTY so its prompts (passphrases, confirmations) work as on the command line.
+//! node tool, root-control: a git clone in each node account's ~/root-control,
+//! installed and updated from GitHub, and run as that account in a systemd
+//! unit, answering yes to its questions (the page asked them first).
 //!
 //! Status comes from the host itself: the node's local API (sync, finality,
 //! validator ranking), the account's systemd (unit state), the units' cgroups
@@ -16,18 +17,19 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceTbw, IceTbwStatus, IceUnit, IceValidator};
+use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceTbw, IceTbwStatus, IceUnit, IceUpdates, IceValidator, IceVersion};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::software;
 
-/// The node tool, bundled with the agent.
-pub const TOOL: &str = include_str!("root-control.sh");
-const TOOL_DIR: &str = "/run/server-manager";
-const TOOL_PATH: &str = "/run/server-manager/root-control";
+/// root-control lives in each node account's home, cloned from here.
+pub const TOOL_URL: &str = "https://github.com/geopsllc/root-control";
+const TOOL_DIR: &str = "root-control";
+/// Where earlier agents wrote their bundled copy; removed at start.
+const OLD_COPIES: &[&str] = &["/run/server-manager/root-control", "/run/server-manager/iceroot-node"];
 /// Commands the tool needs (command, apt package).
-const NEEDS: &[(&str, &str)] = &[("curl", "curl"), ("tar", "tar"), ("sha256sum", "coreutils"), ("jq", "jq"), ("gpg", "gnupg")];
+const NEEDS: &[(&str, &str)] = &[("git", "git"), ("curl", "curl"), ("tar", "tar"), ("sha256sum", "coreutils"), ("jq", "jq"), ("gpg", "gnupg")];
 /// The tool's commands the pane may run.
 const COMMANDS: &[&str] = &[
     "check",
@@ -45,7 +47,7 @@ const COMMANDS: &[&str] = &[
     "start",
     "stop",
     "restart",
-    "upgrade",
+    "update",
     "backup",
     "fix-perms",
     "doctor",
@@ -56,6 +58,8 @@ const DOCTOR_EVERY: Duration = Duration::from_secs(600);
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
 const RELIABILITY_EVERY: Duration = Duration::from_secs(300);
+/// `root-control update` asks GitHub: root-control's repository and Heartwood's releases.
+const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 
 struct Net {
     name: &'static str,
@@ -91,6 +95,8 @@ struct Slow {
     doctor: Option<(Instant, IceDoctor)>,
     validator: Option<(Instant, Option<IceValidator>, String)>,
     reliability: Option<(Instant, String, Option<u64>, Option<u64>, String)>,
+    /// When `root-control update` last ran (wall clock, to compare with job logs), and its report.
+    updates: Option<(SystemTime, IceUpdates)>,
 }
 
 pub struct State {
@@ -105,12 +111,19 @@ pub struct State {
     tbw: Mutex<HashMap<String, TbwRead>>,
     /// Preview: jobs that "run" for a while (key -> started, args).
     pub mock_jobs: Mutex<HashMap<String, (Instant, i64, Vec<String>)>>,
+    /// Preview: every job started (when, arguments), so updates stay done after a dismiss.
+    pub mock_ran: Mutex<Vec<(Instant, Vec<String>)>>,
 }
 
 impl State {
     pub fn new(mock: bool, state_dir: Option<&Path>) -> Self {
         let jobs_dir = state_dir.map(|d| d.join("iceroot")).unwrap_or_else(|| std::env::temp_dir().join("server-manager-mock-iceroot"));
-        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), tbw: Default::default(), mock_jobs: Default::default() }
+        if !mock {
+            for f in OLD_COPIES {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), tbw: Default::default(), mock_jobs: Default::default(), mock_ran: Default::default() }
     }
 }
 
@@ -160,6 +173,15 @@ fn binary(a: &Account) -> PathBuf {
 }
 fn state_file(a: &Account, net: &str) -> PathBuf {
     a.home.join(".config/root-control").join(format!("{net}.env"))
+}
+/// The account's root-control script.
+fn tool_path(a: &Account) -> PathBuf {
+    a.home.join(TOOL_DIR).join("root-control")
+}
+/// Its TOOL_VERSION, or "" when it isn't installed.
+fn tool_version(a: &Account) -> String {
+    let text = std::fs::read_to_string(tool_path(a)).unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default()
 }
 fn unit_name(net: &str, role: &str) -> String {
     format!("heartwood-{net}-{role}.service")
@@ -228,7 +250,7 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> IceOv
         accounts: candidates().into_iter().map(|a| a.name).collect(),
         missing_tools: missing_tools(),
         job,
-        tool_version: tool_version(),
+        tool_users: candidates().into_iter().filter(|a| tool_path(a).is_file()).map(|a| a.name).collect(),
         jobs: jobs(st).await,
         tbw: tbw_all(st).await,
         ..Default::default()
@@ -280,10 +302,6 @@ pub fn port_state(status: &str, port: u16) -> String {
     if open { "open" } else { "closed" }.into()
 }
 
-fn tool_version() -> String {
-    TOOL.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).unwrap_or("").trim().to_string()
-}
-
 fn missing_tools() -> Vec<String> {
     let path = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
     NEEDS.iter().filter(|(c, _)| !path.iter().any(|d| Path::new(d).join(c).exists())).map(|(c, _)| c.to_string()).collect()
@@ -305,6 +323,7 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
         forger_config: conf.join("validators.json").exists(),
         signing_record: signing_record(&data_dir(a, n.name)),
         forger_relays: forger_relays(&conf),
+        tool: tool_version(a),
         ..Default::default()
     };
     nd.version = version(st, &key, a, n).await;
@@ -372,6 +391,7 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
             }
         });
     }
+    nd.updates = updates_for(st, &key, a, n, !nd.tool.is_empty()).await;
     let stale_size = st.slow.lock().unwrap().get(&key).and_then(|s| s.size.map(|s| s.0.elapsed())).is_none_or(|e| e > SIZE_EVERY);
     if stale_size && data.exists() {
         let key2 = key.clone();
@@ -401,6 +421,87 @@ pub fn invalidate(st: &State, user: &str, network: &str) {
         s.validator = None;
         s.version = None;
     }
+}
+
+/// The last `root-control update` report, and a new check in the background when
+/// it's older than UPDATES_EVERY or than the node's last job (an update, say).
+async fn updates_for(st: &'static State, key: &str, a: &Account, n: &'static Net, installed: bool) -> Option<IceUpdates> {
+    if !installed {
+        return None;
+    }
+    let last = st.slow.lock().unwrap().get(key).and_then(|s| s.updates.clone());
+    let job_at = std::fs::metadata(job_log(st, &a.name, n.name)).and_then(|m| m.modified()).ok();
+    let stale = match &last {
+        None => true,
+        Some((t, _)) => t.elapsed().map_or(true, |e| e > UPDATES_EVERY) || job_at.is_some_and(|j| j > *t),
+    };
+    if stale && !unit_running(&job_unit(&a.name, n.name)).await {
+        let (a2, key2) = (a.clone(), key.to_string());
+        spawn_once(st, format!("{key}/updates"), async move {
+            let at = SystemTime::now();
+            let u = check_updates(&a2, n).await;
+            st.slow.lock().unwrap().entry(key2).or_default().updates = Some((at, u));
+        });
+    }
+    last.map(|l| l.1)
+}
+
+/// `root-control update` (check only) as the account.
+async fn check_updates(a: &Account, n: &Net) -> IceUpdates {
+    let tool = tool_path(a).display().to_string();
+    let mut c = as_user(a, n.name, "/bin/bash", &[&tool, "--network", n.name, "update"]);
+    c.env("NO_COLOR", "1");
+    let mut u = match output(c, Duration::from_secs(120)).await {
+        Ok(o) => {
+            let text = strip_ansi(&String::from_utf8_lossy(&o.stdout));
+            let mut u = parse_updates(&text);
+            if !o.status.success() || (u.tool.state.is_empty() && u.heartwood.state.is_empty()) {
+                let err = strip_ansi(&String::from_utf8_lossy(&o.stderr));
+                let last = |t: &str| t.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string);
+                u.error = last(&err).or_else(|| last(&text)).unwrap_or_else(|| "no versions in its output".into());
+            }
+            u
+        }
+        Err(e) => IceUpdates { error: format!("{e:#}"), ..Default::default() },
+    };
+    u.at = now();
+    u
+}
+
+/// The version lines of `root-control update`:
+/// `    root-control  installed 0.1.0 (0f96bed)   available 0.1.0 (1a2b3c4)   update available: …`
+pub fn parse_updates(text: &str) -> IceUpdates {
+    let mut u = IceUpdates::default();
+    for l in text.lines() {
+        let l = l.trim();
+        let Some((name, rest)) = l.split_once(char::is_whitespace) else { continue };
+        let slot = match name {
+            "root-control" => &mut u.tool,
+            "heartwood" => &mut u.heartwood,
+            _ => continue,
+        };
+        let Some(rest) = rest.trim_start().strip_prefix("installed ") else { continue };
+        let Some((installed, rest)) = rest.split_once(" available ") else { continue };
+        // The state is the last column; the version before it may hold a space.
+        const STATES: &[&str] = &["update available", "current", "unknown", "not installed", "not a git clone", "could not list releases"];
+        let rest = rest.trim();
+        let at = STATES.iter().filter_map(|s| rest.rfind(s).map(|i| (i, *s))).filter(|(i, _)| *i == 0 || rest.as_bytes()[i - 1] == b' ').min_by_key(|(i, _)| *i);
+        let (available, state, note) = match at {
+            Some((i, s)) => {
+                let tail = rest[i..].trim();
+                let state = match s {
+                    "update available" => "update",
+                    "current" | "unknown" => s,
+                    _ => "other",
+                };
+                (rest[..i].trim(), state, if state == "other" { tail } else { "" })
+            }
+            None => (rest, "unknown", ""),
+        };
+        let dash = |v: &str| if v == "-" { String::new() } else { v.to_string() };
+        *slot = IceVersion { installed: dash(installed.trim()), available: dash(available), state: state.into(), note: note.into() };
+    }
+    u
 }
 
 async fn version(st: &State, key: &str, a: &Account, n: &Net) -> String {
@@ -765,9 +866,20 @@ fn strip_ansi(s: &str) -> String {
 
 /// Checks a command line for the tool: a known command, plain arguments.
 pub fn check_args(args: &[String]) -> Result<()> {
+    // `tool-install [COMMAND…]`: clone root-control first, then run the command, if any.
+    if args.first().is_some_and(|c| c == "tool-install") {
+        return if args.len() == 1 { Ok(()) } else { check_args(&args[1..]) };
+    }
     let Some(cmd) = args.first() else { bail!("no command") };
     if !COMMANDS.contains(&cmd.as_str()) {
         bail!("unknown command {cmd}");
+    }
+    if cmd == "update" {
+        match args.get(1).map(String::as_str) {
+            None | Some("check") | Some("self") if args.len() <= 2 => {}
+            Some("core") => {}
+            _ => bail!("update takes check, self or core"),
+        }
     }
     if args.len() > 16 {
         bail!("too many arguments");
@@ -788,7 +900,7 @@ pub fn account(user: &str) -> Result<Account> {
 }
 
 /// Get the account's systemd running (linger), so `systemctl --user` works for
-/// the tool without a login, and write the tool where the account can run it.
+/// the tool without a login.
 pub async fn prepare(a: &Account, network: &str) -> Result<()> {
     if net(network).is_none() {
         bail!("unknown network {network}");
@@ -817,15 +929,6 @@ pub async fn prepare(a: &Account, network: &str) -> Result<()> {
     if !bus.exists() {
         bail!("{}'s systemd didn't start (no {})", a.name, bus.display());
     }
-    std::fs::create_dir_all(TOOL_DIR)?;
-    std::fs::set_permissions(TOOL_DIR, std::fs::Permissions::from_mode(0o755))?;
-    if std::fs::read_to_string(TOOL_PATH).ok().as_deref() != Some(TOOL) {
-        let tmp = format!("{TOOL_PATH}.tmp");
-        std::fs::write(&tmp, TOOL)?;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-        std::fs::rename(&tmp, TOOL_PATH)?;
-    }
-    let _ = a.gid;
     Ok(())
 }
 
@@ -847,6 +950,17 @@ fn job_log(st: &State, user: &str, net: &str) -> PathBuf {
 /// What each command is called on the page.
 pub fn title(args: &[String]) -> String {
     let c = args.first().map(String::as_str).unwrap_or("");
+    if c == "tool-install" {
+        return match args.len() {
+            1 => "Install root-control".into(),
+            _ => {
+                let rest = title(&args[1..]);
+                let mut ch = rest.chars();
+                let rest = ch.next().map(|f| f.to_lowercase().chain(ch).collect::<String>()).unwrap_or_default();
+                format!("Install root-control, then {rest}")
+            }
+        };
+    }
     let role = args.get(1).map(String::as_str).filter(|r| ["relay", "forger"].contains(r));
     let what = |verb: &str| match role {
         Some(r) => format!("{verb} the {r}"),
@@ -868,7 +982,11 @@ pub fn title(args: &[String]) -> String {
         "start" => what("Start"),
         "stop" => what("Stop"),
         "restart" => what("Restart"),
-        "upgrade" => "Upgrade Heartwood".into(),
+        "update" => match args.get(1).map(String::as_str) {
+            Some("self") => "Update root-control".into(),
+            Some("core") => "Update Heartwood".into(),
+            _ => "Check for updates".into(),
+        },
         "backup" => "Back up keys and config".into(),
         "fix-perms" => "Fix permissions".into(),
         "doctor" => "Doctor".into(),
@@ -971,6 +1089,20 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
     if unit_running(&unit).await {
         bail!("another job is still running for {} on {}", a.name, n.name);
     }
+    let installed = tool_path(&a).is_file();
+    let mut args = args;
+    if args[0] == "tool-install" {
+        if installed {
+            if args.len() == 1 {
+                bail!("root-control is already installed for {} (~/{TOOL_DIR})", a.name);
+            }
+            args.remove(0);
+        } else if a.home.join(TOOL_DIR).exists() {
+            bail!("~/{TOOL_DIR} exists for {} but has no root-control script in it; move it aside first", a.name);
+        }
+    } else if !installed {
+        bail!("root-control isn't installed for {}: install it first", a.name);
+    }
     prepare(&a, n.name).await?;
     if let Some(p) = passphrase.filter(|p| !p.is_empty()) {
         write_passphrase(&a, n.name, pass_kind, &p)?;
@@ -999,7 +1131,7 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
         "--".into(),
         "/bin/bash".into(),
         "-c".into(),
-        format!("printf '{TITLE_MARK}%s\\n' \"$1\"; shift; /bin/bash {TOOL_PATH} --network {} --yes \"$@\" < /dev/null 2>&1; echo \"{EXIT_MARK}$?\"", n.name),
+        job_script(n.name),
         "iceroot-job".into(),
         head,
     ]);
@@ -1012,6 +1144,27 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
     }
     invalidate(st, &a.name, n.name);
     Ok(format!("{title}…"))
+}
+
+/// The job's shell: its title line, then (for `tool-install`) the clone and the
+/// alias a first run from a terminal would add, then the command, then its exit code.
+fn job_script(net: &str) -> String {
+    format!(
+        r#"printf '{TITLE_MARK}%s\n' "$1"; shift
+rc="$HOME/{TOOL_DIR}/root-control"
+job() {{
+  if [ "$1" = tool-install ]; then
+    shift
+    echo "==> Cloning {TOOL_URL} into ~/{TOOL_DIR}"
+    git clone {TOOL_URL} "$HOME/{TOOL_DIR}" || return
+    echo "==> Adding the rcontrol alias and tab completion to ~/.bashrc"
+    /bin/bash "$rc" alias || return
+    [ $# -gt 0 ] || {{ /bin/bash "$rc" version; return; }}
+  fi
+  /bin/bash "$rc" --network {net} --yes "$@"
+}}
+job "$@" < /dev/null 2>&1; echo "{EXIT_MARK}$?""#
+    )
 }
 
 /// A passphrase the user typed, at the path the tool uses for that key (it then
@@ -1130,7 +1283,15 @@ mod tests {
         let a = |v: &[&str]| check_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(a(&["status"]).is_ok());
         assert!(a(&["configure-forger", "--address", "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5", "--relay", "192.0.2.4,17668,ab12"]).is_ok());
-        assert!(a(&["upgrade", "--tag", "v0.1.0-testnet.2", "--backup-db"]).is_ok());
+        assert!(a(&["update", "core", "--tag", "v0.1.0-testnet.2", "--backup-db"]).is_ok());
+        assert!(a(&["update"]).is_ok());
+        assert!(a(&["update", "self"]).is_ok());
+        assert!(a(&["update", "self", "--force"]).is_err());
+        assert!(a(&["update", "everything"]).is_err());
+        assert!(a(&["upgrade"]).is_err());
+        assert!(a(&["tool-install"]).is_ok());
+        assert!(a(&["tool-install", "install-relay"]).is_ok());
+        assert!(a(&["tool-install", "rm"]).is_err());
         assert!(a(&[]).is_err());
         assert!(a(&["rm"]).is_err());
         assert!(a(&["status", "$(id)"]).is_err());
@@ -1139,13 +1300,28 @@ mod tests {
     }
 
     #[test]
-    fn tool_is_bundled() {
-        assert!(TOOL.starts_with("#!"));
-        assert!(!tool_version().is_empty());
-        // Every command the pane offers is one the tool knows.
-        for c in COMMANDS {
-            assert!(TOOL.contains(&format!("        {c})")) || TOOL.contains(&format!("        {c}|")), "{c}");
-        }
+    fn update_report_parses() {
+        // As root-control 0.1.0 prints it, padded columns and all.
+        let u = parse_updates(
+            "==> Versions (testnet)\n    root-control  installed 0.1.0 (0f96bed)        available 0.1.0 (1a2b3c4)        update available: root-control update self\n    heartwood     installed v0.1.0-testnet.3       available v0.1.0-testnet.3       current\n",
+        );
+        assert_eq!((u.tool.installed.as_str(), u.tool.available.as_str(), u.tool.state.as_str()), ("0.1.0 (0f96bed)", "0.1.0 (1a2b3c4)", "update"));
+        assert_eq!((u.heartwood.installed.as_str(), u.heartwood.state.as_str()), ("v0.1.0-testnet.3", "current"));
+        let u = parse_updates("    root-control  installed 0.1.0                  available -                      not a git clone: no self update\n    heartwood     installed -                      available v0.1.0-testnet.3       not installed: root-control install-relay\n");
+        assert_eq!((u.tool.available.as_str(), u.tool.state.as_str(), u.tool.note.as_str()), ("", "other", "not a git clone: no self update"));
+        assert_eq!((u.heartwood.installed.as_str(), u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("", "v0.1.0-testnet.3", "other"));
+        // A version long enough to fill its column: one space before the state.
+        let u = parse_updates("    heartwood     installed v0.1.0-testnet.3-very-long available v0.1.0-testnet.4-very-long update available: root-control update core\n");
+        assert_eq!((u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("v0.1.0-testnet.4-very-long", "update"));
+    }
+
+    #[test]
+    fn job_script_runs_the_accounts_copy() {
+        let s = job_script("testnet");
+        assert!(s.contains(r#"rc="$HOME/root-control/root-control""#));
+        assert!(s.contains("git clone https://github.com/geopsllc/root-control \"$HOME/root-control\""));
+        assert!(s.contains(r#"/bin/bash "$rc" --network testnet --yes "$@""#));
+        assert!(!s.contains("/run/"));
     }
 
     #[test]

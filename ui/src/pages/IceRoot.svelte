@@ -1,6 +1,7 @@
 <script lang="ts">
-  /** Heartwood (IceRoot) nodes on this server: live status, and the bundled node
-   * tool's commands, asked as dialogs and run as jobs under the node's account. */
+  /** Heartwood (IceRoot) nodes on this server: live status, and root-control's
+   * commands (the account's own clone in ~/root-control), asked as dialogs and run
+   * as jobs under the node's account; root-control itself is installed and updated here. */
   import { onMount } from 'svelte';
   import { api, ApiError, post } from '../lib/api';
   import Card from '../lib/Card.svelte';
@@ -13,7 +14,7 @@
   import JobPopup from '../lib/JobPopup.svelte';
   import { JobView } from '../lib/jobview.svelte';
   import { bytes, duration } from '../lib/format';
-  import type { IceJob, IceNode, IceOverview, Me } from '../lib/types';
+  import type { IceJob, IceNode, IceOverview, IceVersion, Me } from '../lib/types';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -61,13 +62,18 @@
 
   const key = (n: { user: string; network: string }) => `${n.user}/${n.network}`;
   const jobOf = (n: IceNode): IceJob | undefined => ov?.jobs.find((j) => key(j) === key(n));
-  const busy = (n: IceNode) => !!jobOf(n)?.running;
+  /** A job runs, or there's no root-control to run one: the tool's buttons wait. */
+  const busy = (n: IceNode) => !!jobOf(n)?.running || !n.tool;
   /** Jobs for an account and network with no node yet (an install). */
   let looseJobs = $derived(ov ? ov.jobs.filter((j) => !ov!.nodes.some((n) => key(n) === key(j))) : []);
   const tbwOf = (n: IceNode) => (ov?.tbw ?? []).filter((t) => t.user === n.user && (!t.status || t.status.validator.network === n.network));
   /** root-tbw on an account with no node here (a separate payout host). */
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
-  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall });
+  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood });
+  const hasUpdate = (n: IceNode) => n.updates?.tool.state === 'update' || n.updates?.heartwood.state === 'update';
+  /** One line of root-control's update check, for the Maintenance group. */
+  const verText = (v: IceVersion) =>
+    v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.note || [v.installed, v.state].filter(Boolean).join(' · ') || '—';
 
   function open(kind: IceKind, n: IceNode | null, service?: 'start' | 'stop' | 'restart') {
     dlg = { kind, node: n ? target(n) : null, service };
@@ -174,7 +180,7 @@
     <div>
       <h1>IceRoot</h1>
       <p>
-        Heartwood nodes on this server{#if ov}{' · '}{ov.nodes.length || 'none'}{ov.nodes.length === 1 ? ' node' : ov.nodes.length ? ' nodes' : ''}{' · '}node tool {ov.tool_version}{/if}
+        Heartwood nodes on this server{#if ov}{' · '}{ov.nodes.length || 'none'}{ov.nodes.length === 1 ? ' node' : ov.nodes.length ? ' nodes' : ''}{/if}
       </p>
     </div>
     <div class="head-right">
@@ -195,7 +201,7 @@
     {#if ov.missing_tools.length && !ov.job?.running}
       <div class="banner">
         <Icon name="info" size={16} />
-        <span>The node tool needs <span class="mono">{ov.missing_tools.join(', ')}</span>, which {ov.missing_tools.length === 1 ? "isn't" : "aren't"} installed.</span>
+        <span>root-control needs <span class="mono">{ov.missing_tools.join(', ')}</span>, which {ov.missing_tools.length === 1 ? "isn't" : "aren't"} installed.</span>
         <button class="primary sm" onclick={installTools}>Install</button>
       </div>
     {/if}
@@ -210,7 +216,7 @@
       <div class="grid">
         <Card title="No node on this server yet" icon="snow" span={12}>
           <p class="muted small">
-            Add a Heartwood relay, or a forger-only host, under a regular account. The node tool runs as that account (never as root): it installs a verified release, the config, the node key with its passphrase file and a systemd user service, and you follow its progress here.
+            Add a Heartwood relay, or a forger-only host, under a regular account. root-control runs as that account (never as root), from its own copy in <span class="mono">~/root-control</span>, cloned from GitHub if the account has none yet. It installs a verified release, the config, the node key with its passphrase file and a systemd user service, and you follow its progress here.
           </p>
           <div class="btns">
             <button class="primary" disabled={!ov.accounts.length || ov.missing_tools.length > 0} onclick={() => open('install', null)}>Add a node…</button>
@@ -229,10 +235,30 @@
           <h2><Icon name="snow" size={17} /> {n.user} <span class="faint">· {n.network}</span></h2>
           <span class="pill {h.cls}">{h.text}</span>
           {#if n.version}<span class="faint mono small">{n.version}</span>{/if}
+          {#if n.tool}<span class="faint small">root-control <span class="mono">{n.tool}</span></span>{:else}<span class="pill bad">root-control not installed</span>{/if}
           {#if !n.binary}<span class="pill bad">heartwood not installed</span>{/if}
           {#if !n.linger}<span class="pill warn" title="Without lingering, the account's services stop when it logs out">no linger</span>{/if}
           {#if jobOf(n)}{@render jobBtn(jobOf(n)!)}{/if}
         </div>
+
+        {#if !n.tool}
+          <div class="banner">
+            <Icon name="download" size={16} />
+            <span>This page runs <span class="mono">root-control</span> as {n.user}, and {n.user} doesn't have it in <span class="mono">~/root-control</span>. Install it from GitHub, as {n.user}, with the <span class="mono">rcontrol</span> alias in <span class="mono">~/.bashrc</span>.</span>
+            <button class="primary sm" disabled={!!jobOf(n)?.running || ov.missing_tools.includes('git')} title={ov.missing_tools.includes('git') ? 'Install git first (the banner above)' : ''} onclick={() => quick(n, ['tool-install'])}>Install root-control</button>
+          </div>
+        {:else if n.updates && hasUpdate(n)}
+          {@const u = n.updates}
+          <div class="banner">
+            <Icon name="updates" size={16} />
+            <span class="upd">
+              {#if u.tool.state === 'update'}<span>root-control <span class="mono">{u.tool.installed}</span> → <span class="mono">{u.tool.available}</span></span>{/if}
+              {#if u.heartwood.state === 'update'}<span>Heartwood <span class="mono">{u.heartwood.installed}</span> → <span class="mono">{u.heartwood.available}</span></span>{/if}
+            </span>
+            {#if u.tool.state === 'update'}<button class="primary sm" disabled={busy(n)} onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>{/if}
+            {#if u.heartwood.state === 'update'}<button class="primary sm" disabled={busy(n)} onclick={() => open('upgrade', n)}>Update Heartwood…</button>{/if}
+          </div>
+        {/if}
 
 
         <div class="grid">
@@ -344,7 +370,7 @@
           {#each tbwOf(n) as t (t.user)}<IceTbwCards tbw={t} now={nowS} />{/each}
 
           <Card title="Manage" icon="services" span={12}>
-            {#snippet extra()}{#if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}{/snippet}
+            {#snippet extra()}{#if !n.tool}<span class="faint small">Install root-control first (above).</span>{:else if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}{/snippet}
             <div class="groups">
               <div class="group">
                 <h3>Services</h3>
@@ -374,8 +400,19 @@
 
               <div class="group">
                 <h3>Maintenance</h3>
+                {#if n.updates}
+                  {@const u = n.updates}
+                  <dl class="vers" title={u.at ? `Checked ${since(u.at)} ago` : ''}>
+                    {#if u.error}<dt>Updates</dt><dd class="warn-text">couldn't check: {u.error}</dd>{:else}
+                      <dt>root-control</dt><dd class:warn-text={u.tool.state === 'update'}>{verText(u.tool)}</dd>
+                      <dt>Heartwood</dt><dd class:warn-text={u.heartwood.state === 'update'}>{verText(u.heartwood)}</dd>
+                    {/if}
+                  </dl>
+                {/if}
                 <div class="btns2">
-                  <button disabled={busy(n)} onclick={() => open('upgrade', n)}>Upgrade…</button>
+                  <button disabled={busy(n)} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
+                  <button disabled={busy(n)} title="git pull in ~/root-control, if GitHub has a newer version" onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>
+                  <button disabled={busy(n)} title="root-control update: installed and available versions" onclick={() => quick(n, ['update'])}>Check for updates</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                   <button disabled={busy(n)} onclick={() => open('level', n)}>Log level…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['log-level'])} title="Show the console and log file levels">Show levels</button>
@@ -400,7 +437,7 @@
 </div>
 
 {#if dlg && ov}
-  <IceAction kind={dlg.kind} node={dlg.node} service={dlg.service} accounts={ov.accounts} networks={ov.networks} onclose={() => (dlg = null)} onstarted={started} />
+  <IceAction kind={dlg.kind} node={dlg.node} service={dlg.service} accounts={ov.accounts} toolUsers={ov.tool_users ?? []} networks={ov.networks} onclose={() => (dlg = null)} onstarted={started} />
 {/if}
 
 {#snippet jobBtn(j: IceJob)}
@@ -452,6 +489,9 @@
   .dline .xs { flex: none; font-size: 11px; padding: 0 8px; line-height: 18px; font-family: var(--font, inherit); }
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   .fwhint { margin: 8px 0 0; }
+  .upd { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .upd > span { white-space: nowrap; }
+  dl.vers { margin: 0 0 10px; font-size: 12px; }
   code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 5px; user-select: all; color: var(--text); }
   .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
   @media (max-width: 1100px) { .groups { grid-template-columns: 1fr; } }

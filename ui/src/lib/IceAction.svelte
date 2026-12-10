@@ -7,11 +7,13 @@
     relay: boolean;
     p2p_port: number;
     firewall: string;
+    /** Heartwood's installed and newest release, from root-control's update check. */
+    heartwood?: { installed: string; available: string } | null;
   }
 </script>
 
 <script lang="ts">
-  /** One node tool command, asked as a dialog; the agent then runs it as a job
+  /** One root-control command, asked as a dialog; the agent then runs it as a job
    * (answering yes to the tool's own questions, which this dialog asked). */
   import { onMount, untrack } from 'svelte';
   import { ApiError, post } from './api';
@@ -21,6 +23,7 @@
     kind,
     node = null,
     accounts = [],
+    toolUsers = [],
     networks = [],
     service = 'restart',
     onclose,
@@ -29,6 +32,8 @@
     kind: IceKind;
     node?: IceTarget | null;
     accounts?: string[];
+    /** Accounts that have root-control; for the others, installing clones it first. */
+    toolUsers?: string[];
     networks?: string[];
     service?: 'start' | 'stop' | 'restart';
     onclose: () => void;
@@ -73,6 +78,7 @@
   const passKind = $derived(kind === 'consensus' ? 'consensus' : 'node');
   const needsPass = $derived(kind === 'consensus' || (kind === 'install' && hostKind === 'relay'));
   const passFile = $derived(`~/heartwood-${network}-${passKind}.pass`);
+  const needsTool = $derived(kind === 'install' && !!user && !toolUsers.includes(user));
 
   const ipOk = (s: string) => /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+:[0-9a-fA-F:.]*)$/.test(s.trim());
   const addrOk = (s: string) => /^tice1[0-9a-z]{20,}$/.test(s.trim());
@@ -84,7 +90,7 @@
     first: 'First start of the forger',
     enable: 'Enable the forger service',
     allow: 'Allow a forger',
-    upgrade: 'Upgrade Heartwood',
+    upgrade: 'Update Heartwood',
     level: 'Log level',
     service: '',
   };
@@ -96,7 +102,7 @@
     switch (kind) {
       case 'install':
         if (!user) return 'Pick an account.';
-        return [hostKind === 'relay' ? 'install-relay' : 'install-forger-host'];
+        return [...(needsTool ? ['tool-install'] : []), hostKind === 'relay' ? 'install-relay' : 'install-forger-host'];
       case 'consensus':
         return ['consensus-key'];
       case 'configure': {
@@ -124,7 +130,7 @@
         if (!ipOk(forgerIp)) return 'Enter the forger host\'s IP address.';
         return ['allow-forger', forgerIp.trim()];
       case 'upgrade': {
-        const args = ['upgrade'];
+        const args = ['update', 'core'];
         if (tag.trim()) {
           if (!/^[A-Za-z0-9._-]+$/.test(tag.trim())) return 'Bad tag.';
           args.push('--tag', tag.trim());
@@ -183,7 +189,7 @@
 
   const danger = $derived(kind === 'service' && service === 'stop');
   const go = $derived(
-    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : kind === 'upgrade' ? 'Upgrade' : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
+    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : kind === 'upgrade' ? 'Update' : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
   );
 </script>
 
@@ -194,7 +200,7 @@
     <h2><Icon name="snow" size={17} /> {title}{#if node}<span class="faint"> · {node.user} on {node.network}</span>{/if}</h2>
 
     {#if kind === 'install'}
-      <p class="muted">The node tool runs as the account (never as root). It downloads a verified Heartwood release, checks its signature and hashes, and installs it into that account with its config, keys and a systemd user service that keeps running after logout.</p>
+      <p class="muted">root-control runs as the account (never as root). It downloads a verified Heartwood release, checks its signature and hashes, and installs it into that account with its config, keys and a systemd user service that keeps running after logout.</p>
       <div class="row2">
         <label>
           Account
@@ -210,6 +216,12 @@
         </label>
       </div>
       {#if !accounts.length}<p class="err">No regular account with a login shell: create one on the Users page first.</p>{/if}
+      {#if needsTool}
+        <div class="note">
+          <Icon name="download" size={15} />
+          <span>{user} doesn't have root-control yet. It's cloned first, as {user}, from <span class="mono">github.com/geopsllc/root-control</span> into <span class="mono">~/root-control</span>, with the <span class="mono">rcontrol</span> alias in <span class="mono">~/.bashrc</span>.</span>
+        </div>
+      {/if}
       <div class="choices">
         <label class="choice" class:on={hostKind === 'relay'}>
           <input type="radio" bind:group={hostKind} value="relay" />
@@ -274,7 +286,10 @@
         <input bind:this={first} class="mono" placeholder="203.0.113.20" bind:value={forgerIp} spellcheck="false" />
       </label>
     {:else if kind === 'upgrade'}
-      <p class="muted">Downloads and verifies the release, then stops the forger and relay, replaces the binary, starts the relay, waits for it to sync and starts the forger. The forger misses slots while it's down. Read the release announcement first: it lists activation heights and store layout changes.</p>
+      {#if node?.heartwood?.installed || node?.heartwood?.available}
+        <p class="vers">Installed <span class="mono">{node.heartwood.installed || '—'}</span> · newest <span class="mono">{node.heartwood.available || '—'}</span></p>
+      {/if}
+      <p class="muted">Runs <span class="mono">root-control update core</span>, which does nothing if that release is already installed. Otherwise it downloads and verifies the release, then stops the forger and relay, replaces the binary, starts the relay, waits for it to sync and starts the forger. The forger misses slots while it's down. Read the release announcement first: it lists activation heights and store layout changes.</p>
       <div class="row2">
         <label>
           Release tag
@@ -355,6 +370,7 @@
   .faint { color: var(--faint); font-weight: 400; }
   p { margin: 0; font-size: 13px; }
   .muted { color: var(--muted); }
+  .vers { margin: 0; font-size: 13px; }
   label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); min-width: 0; }
   .hint { color: var(--faint); font-size: 11.5px; }
   .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
