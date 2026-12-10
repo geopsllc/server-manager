@@ -71,7 +71,10 @@
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
   const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood });
   const hasUpdate = (n: IceNode) => n.updates?.tool.state === 'update' || n.updates?.heartwood.state === 'update';
-  /** One line of root-control's update check, for the Maintenance group. */
+  /** Checked and nothing newer: the update button has nothing to do. */
+  const current = (v: IceVersion | undefined) => !!v && v.state !== 'update' && !!v.installed && v.installed === v.available;
+  const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
+  /** One item of root-control's update check, for the Manage card's pills. */
   const verText = (v: IceVersion) =>
     v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.note || [v.installed, v.state].filter(Boolean).join(' · ') || '—';
 
@@ -370,7 +373,17 @@
           {#each tbwOf(n) as t (t.user)}<IceTbwCards tbw={t} now={nowS} />{/each}
 
           <Card title="Manage" icon="services" span={12}>
-            {#snippet extra()}{#if !n.tool}<span class="faint small">Install root-control first (above).</span>{:else if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}{/snippet}
+            {#snippet extra()}
+              {#if !n.tool}<span class="faint small">Install root-control first (above).</span>{:else if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}
+              {#if n.updates}
+                {@const u = n.updates}
+                {@const at = u.at ? `Checked ${since(u.at)} ago` : ''}
+                {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
+                  <span class="pill {verCls(u.tool)}" title={at}>root-control {verText(u.tool)}</span>
+                  <span class="pill {verCls(u.heartwood)}" title={at}>Heartwood {verText(u.heartwood)}</span>
+                {/if}
+              {/if}
+            {/snippet}
             <div class="groups">
               <div class="group">
                 <h3>Services</h3>
@@ -400,18 +413,9 @@
 
               <div class="group">
                 <h3>Maintenance</h3>
-                {#if n.updates}
-                  {@const u = n.updates}
-                  <dl class="vers" title={u.at ? `Checked ${since(u.at)} ago` : ''}>
-                    {#if u.error}<dt>Updates</dt><dd class="warn-text">couldn't check: {u.error}</dd>{:else}
-                      <dt>root-control</dt><dd class:warn-text={u.tool.state === 'update'}>{verText(u.tool)}</dd>
-                      <dt>Heartwood</dt><dd class:warn-text={u.heartwood.state === 'update'}>{verText(u.heartwood)}</dd>
-                    {/if}
-                  </dl>
-                {/if}
                 <div class="btns2">
-                  <button disabled={busy(n)} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
-                  <button disabled={busy(n)} title="git pull in ~/root-control, if GitHub has a newer version" onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>
+                  <button disabled={busy(n) || current(n.updates?.heartwood)} title={current(n.updates?.heartwood) ? 'Heartwood is current' : 'root-control update core'} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
+                  <button disabled={busy(n) || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'root-control is current' : 'git pull in ~/root-control, if GitHub has a newer version'} onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>
                   <button disabled={busy(n)} title="root-control update: installed and available versions" onclick={() => quick(n, ['update'])}>Check for updates</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                   <button disabled={busy(n)} onclick={() => open('level', n)}>Log level…</button>
@@ -491,7 +495,6 @@
   .fwhint { margin: 8px 0 0; }
   .upd { display: flex; flex-wrap: wrap; gap: 4px 16px; }
   .upd > span { white-space: nowrap; }
-  dl.vers { margin: 0 0 10px; font-size: 12px; }
   code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 5px; user-select: all; color: var(--text); }
   .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
   @media (max-width: 1100px) { .groups { grid-template-columns: 1fr; } }
