@@ -367,6 +367,10 @@
             {/if}
           {/each}
 
+          {#each tbwOf(n).filter((t) => t.status) as t (t.user)}
+            <div class="trio"><IceTbwCards part="details" tbw={t} now={nowS} /></div>
+          {/each}
+
           <Card title="Doctor" icon="activity" span={12}>
             {#snippet extra()}<button class="ghost sm" disabled={busy(n)} onclick={() => quick(n, ['doctor'])}>Run now</button>{/snippet}
             {#if n.doctor}
@@ -387,8 +391,6 @@
               <p class="muted small">{n.binary ? 'Running heartwood doctor in the background…' : 'Heartwood is not installed.'}</p>
             {/if}
           </Card>
-
-          {#each tbwOf(n) as t (t.user)}<IceTbwCards part="details" tbw={t} now={nowS} />{/each}
 
           <Card title="Manage" icon="services" span={12}>
             {#snippet extra()}
@@ -502,6 +504,10 @@
 
 <style>
   .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; margin-bottom: 12px; }
+  /* root-tbw's three detail tiles: one row of equal thirds, stacked when too narrow for their tables. */
+  .trio { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .trio > :global(.card) { grid-column: auto !important; }
+  @media (max-width: 1240px) { .trio { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span 6 !important; } }
   @media (max-width: 700px) { .grid > :global(.card) { grid-column: span 12 !important; } }
   .node { margin-bottom: 22px; }

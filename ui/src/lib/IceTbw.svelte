@@ -109,58 +109,56 @@
 {/if}
 
 {#if s && part !== 'main'}
-  <Card title="Blocks processed" icon="activity" span={6}>
+  <Card title="Blocks processed" icon="activity" span={4}>
     <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks</span></div>
     <dl>
       {#if s.blocks.scanned_height != null}<dt>Scanned to</dt><dd>height {s.blocks.scanned_height.toLocaleString()}</dd>{/if}
       {#if s.terms}<dt>This interval</dt><dd>{s.blocks.in_interval} block{s.blocks.in_interval === 1 ? '' : 's'} · pool {root(s.blocks.interval_payout)} ROOT · owed {root(((BigInt(s.blocks.interval_payout || '0') * BigInt(s.terms.share_bp)) / 10000n).toString())} ROOT</dd>{/if}
     </dl>
     {#if s.blocks.recent.length}
-      <table class="mini">
+      <div class="tw"><table class="mini">
         <thead><tr><th>Height</th><th>When</th><th class="r">Reward</th><th class="r">Fees</th><th class="r">Payout</th></tr></thead>
         <tbody>
           {#each s.blocks.recent as b (b.height)}
             <tr><td class="mono">{b.height.toLocaleString()}</td><td class="faint">{ago(b.at)}</td><td class="r">{root(b.reward, 4)}</td><td class="r">{root(b.fee, 4)}</td><td class="r">{root(b.payout, 4)}</td></tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
     {:else}
       <p class="muted small">No blocks of this validator yet.</p>
     {/if}
   </Card>
 
-  <Card title="Intervals" icon="refresh" span={6}>
+  <Card title="Intervals" icon="refresh" span={4}>
     {#if s.intervals.length}
-      <table class="mini">
-        <thead><tr><th>Start</th><th>Status</th><th class="r">Pool</th><th class="r">Expected</th><th class="r">Credited</th><th class="r">Paid</th><th class="r">Voters</th></tr></thead>
+      <div class="tw"><table class="mini">
+        <thead><tr><th>Start</th><th>Status</th><th class="r">Owed</th><th class="r">Paid</th><th class="r">Voters</th></tr></thead>
         <tbody>
           {#each s.intervals as iv (iv.start)}
-            <tr title={iv.note ?? ''}>
+            <tr title={`Pool ${root(iv.pool)} ROOT · expected ${root(iv.expected, 4)} · credited ${root(iv.credited, 4)} ROOT${iv.note ? `\n${iv.note}` : ''}`}>
               <td>{day(iv.start)}</td>
               <td><span class="pill {ivCls(iv.status)} k">{iv.status}</span></td>
-              <td class="r">{root(iv.pool)}</td>
-              <td class="r">{root(iv.expected, 4)}</td>
-              <td class="r">{root(iv.credited, 4)}</td>
+              <td class="r">{root(iv.expected, 2)}</td>
               <td class="r" class:warn-text={iv.status !== 'paying' && iv.status !== 'waiting' && !['100%', '—'].includes(ratio(iv.expected, iv.credited))}>{ratio(iv.expected, iv.credited)}</td>
               <td class="r">{iv.voters}</td>
             </tr>
           {/each}
         </tbody>
-      </table>
-      <p class="faint small foot">The network's figures as of root-tbw's last check. Paid = credited ÷ expected.</p>
+      </table></div>
+      <p class="faint small foot">The network's figures as of root-tbw's last check. Owed = expected; Paid = credited ÷ expected. Hover a row for the pool.</p>
     {:else}
       <p class="muted small">No interval has ended under these terms yet.</p>
     {/if}
   </Card>
 
-  <Card title="Payouts" icon="upload" span={6}>
+  <Card title="Payouts" icon="upload" span={4}>
     <div class="big num">{root(s.paid.total)} <span class="unit">ROOT paid</span></div>
     <dl>
       <dt>Payouts</dt><dd>{s.paid.count} done{s.paid.pending ? ` · ${s.paid.pending} pending` : ''}{#if s.paid.failed}<span class="bad-text"> · {s.paid.failed} failed</span>{/if}</dd>
       <dt>Fees</dt><dd>{root(s.paid.fees, 4)} ROOT</dd>
     </dl>
     {#if s.payouts.length}
-      <table class="mini">
+      <div class="tw"><table class="mini">
         <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r">Voters</th><th class="r">Total</th><th class="r">Fees</th></tr></thead>
         <tbody>
           {#each s.payouts as p (p.id)}
@@ -174,7 +172,7 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </table></div>
     {:else}
       <p class="muted small">No payouts yet.</p>
     {/if}
@@ -201,6 +199,7 @@
   .mini .r { text-align: right; }
   .k { font-size: 11px; padding: 1px 7px; }
   .foot { margin: 6px 0 0; }
+  .tw { overflow-x: auto; }
   .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
   .btns button { font-size: 12px; padding: 4px 10px; }
