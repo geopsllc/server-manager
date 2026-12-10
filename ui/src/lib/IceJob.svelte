@@ -71,7 +71,7 @@
       {#if job?.running}<button class="ghost sm" disabled={busy} onclick={cancel}>Stop</button>{/if}
       <button class="ghost sm" onclick={close}><Icon name="x" size={15} /> Close</button>
     </div>
-    <div class="cmd mono small"><span class="faint">{user}$</span> iceroot-node --network {network} {job?.args.join(' ') ?? ''}</div>
+    <div class="cmd mono small"><span class="faint">{user}$</span> root-control --network {network} {job?.args.join(' ') ?? ''}</div>
     <div class="main">
       {#if job?.steps.length}
         <ol class="steps">

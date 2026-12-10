@@ -331,7 +331,7 @@
                   {#each n.doctor.lines as l}
                     <div class="dline" class:bad-text={l.startsWith('FAIL')} class:warn-text={l.startsWith('WARN')}>
                       <span>{l}</span>
-                      {#if admin && warnId(l)}<button class="ghost xs" disabled={busy(n)} title="Leave this check's warnings out on this host (iceroot-node doctor-ignore). Failures always show." onclick={() => quick(n, ['doctor-ignore', warnId(l)])}>Hide</button>{/if}
+                      {#if admin && warnId(l)}<button class="ghost xs" disabled={busy(n)} title="Leave this check's warnings out on this host (root-control doctor-ignore). Failures always show." onclick={() => quick(n, ['doctor-ignore', warnId(l)])}>Hide</button>{/if}
                     </div>
                   {/each}
                 </div>

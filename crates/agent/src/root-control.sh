@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# iceroot-node: install and manage IceRoot Heartwood nodes (relay and forger).
+# root-control: install and manage Heartwood nodes (relay and forger) for the
+# IceRoot network. Not affiliated with or endorsed by the IceRoot project.
 #
 # Runs as the node's own (non-root) user on Linux x86-64. Follows
 # docs.iceroot.com/network/run-a-testnet-node and /network/validators
@@ -21,14 +22,14 @@ umask 077
 
 if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ] \
    || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
-    echo "iceroot-node needs bash 4.4 or later" >&2; exit 1
+    echo "root-control needs bash 4.4 or later" >&2; exit 1
 fi
 
-TOOL_VERSION=0.1.0
+TOOL_VERSION=0.2.0
 REPO=iceroot-network/heartwood-core
 TOKEN=heartwood
 
-NET=${ICEROOT_NETWORK:-testnet}
+NET=${ROOT_CONTROL_NETWORK:-${ICEROOT_NETWORK:-testnet}}
 YES=0
 
 # ---------------------------------------------------------------- output ---
@@ -114,7 +115,12 @@ v0.1.0-testnet.1 join-bundle.tar.gz a164f30c60df86c4a9bd5d5814807d8985079257c87b
     LOG_DIR=$HOME/.local/state/heartwood/$NET
     DL_ROOT=$HOME/heartwood-download
     UNIT_DIR=$HOME/.config/systemd/user
-    STATE_FILE=$HOME/.config/iceroot-node/$NET.env
+    STATE_FILE=$HOME/.config/root-control/$NET.env
+    # The tool was called iceroot-node until 0.2.0: carry its state over once.
+    if [ ! -e "$HOME/.config/root-control" ] && [ -d "$HOME/.config/iceroot-node" ] \
+       && [ ! -L "$HOME/.config/iceroot-node" ]; then
+        mv "$HOME/.config/iceroot-node" "$HOME/.config/root-control"
+    fi
     BACKUP_DIR=$HOME/heartwood-backups
 
     NODE_PASS=$(pick_pass node)
@@ -123,12 +129,13 @@ v0.1.0-testnet.1 join-bundle.tar.gz a164f30c60df86c4a9bd5d5814807d8985079257c87b
 
 # Passphrase files: ~/heartwood-<net>-<kind>.pass. For testnet, a
 # ~/heartwood-node.pass made by following the docs by hand is adopted.
-# ICEROOT_NODE_PASS / ICEROOT_CONSENSUS_PASS override.
+# ROOT_CONTROL_NODE_PASS / ROOT_CONTROL_CONSENSUS_PASS override (the older
+# ICEROOT_* names still work).
 pick_pass() {
     local kind=$1 override=
     case "$kind" in
-        node) override=${ICEROOT_NODE_PASS:-} ;;
-        consensus) override=${ICEROOT_CONSENSUS_PASS:-} ;;
+        node) override=${ROOT_CONTROL_NODE_PASS:-${ICEROOT_NODE_PASS:-}} ;;
+        consensus) override=${ROOT_CONTROL_CONSENSUS_PASS:-${ICEROOT_CONSENSUS_PASS:-}} ;;
     esac
     if [ -n "$override" ]; then printf '%s' "$override"; return; fi
     local mine=$HOME/heartwood-$NET-$kind.pass docs=$HOME/heartwood-$kind.pass
@@ -182,7 +189,7 @@ need_cmds() {
     [ ${#missing[@]} -eq 0 ] || die "missing commands: ${missing[*]} (Debian/Ubuntu: sudo apt install ${missing[*]})"
 }
 
-need_hw() { [ -x "$HW" ] || die "heartwood is not installed at $HW (run: iceroot-node install-relay)"; }
+need_hw() { [ -x "$HW" ] || die "heartwood is not installed at $HW (run: root-control install-relay)"; }
 
 # file_mode PATH -> octal mode, e.g. 600
 file_mode() { stat -c '%a' -- "$1"; }
@@ -570,8 +577,8 @@ check_chain() {
 }
 
 open_firewall() {
-    if [ "${ICEROOT_FIREWALL:-}" = skip ]; then
-        info "firewall left alone (ICEROOT_FIREWALL=skip): allow TCP $P2P_PORT (P2P) yourself; keep $API_PORT closed"
+    if [ "${ROOT_CONTROL_FIREWALL:-${ICEROOT_FIREWALL:-}}" = skip ]; then
+        info "firewall left alone (ROOT_CONTROL_FIREWALL=skip): allow TCP $P2P_PORT (P2P) yourself; keep $API_PORT closed"
         return
     fi
     if ! command -v ufw >/dev/null 2>&1; then
@@ -672,13 +679,13 @@ cmd_install_relay() {
     if wait_api 120; then
         check_chain || true
     else
-        warn "no API answer after 2 minutes: iceroot-node logs relay"
+        warn "no API answer after 2 minutes: root-control logs relay"
     fi
     state_set ROLE relay
     step "Relay installed"
-    info "node id:   iceroot-node node-id"
-    info "health:    iceroot-node status"
-    info "validator: iceroot-node consensus-key, then register in the IceRoot Wallet"
+    info "node id:   root-control node-id"
+    info "health:    root-control status"
+    info "validator: root-control consensus-key, then register in the Root Wallet"
 }
 
 cmd_install_forger_host() {
@@ -705,9 +712,9 @@ cmd_install_forger_host() {
     ensure_linger
     [ -n "$(state_get ROLE)" ] || state_set ROLE forger
     step "Forger host ready"
-    info "next: iceroot-node consensus-key"
-    info "      then (after registering) iceroot-node configure-forger --address ${ADDR_HRP}1… --relay IP,$P2P_PORT,NODE_ID"
-    info "      and on the relay host: iceroot-node allow-forger <this host's IP>"
+    info "next: root-control consensus-key"
+    info "      then (after registering) root-control configure-forger --address ${ADDR_HRP}1… --relay IP,$P2P_PORT,NODE_ID"
+    info "      and on the relay host: root-control allow-forger <this host's IP>"
 }
 
 cmd_consensus_key() {
@@ -733,7 +740,7 @@ cmd_keys() {
         [ -e "$f" ] || continue
         any=1
         local m; m=$(file_mode "$f")
-        if [ "$m" = 600 ] && [ ! -L "$f" ]; then ok "$m $f"; else warn "$m $f (must be 0600, not a link: iceroot-node fix-perms)"; fi
+        if [ "$m" = 600 ] && [ ! -L "$f" ]; then ok "$m $f"; else warn "$m $f (must be 0600, not a link: root-control fix-perms)"; fi
     done
     [ "$any" = 1 ] || info "no key files yet"
     if [ -f "$CONF_DIR/node-key.json" ] && [ -f "$NODE_PASS" ]; then
@@ -777,7 +784,7 @@ cmd_configure_forger() {
     [ -n "$addr" ] || addr=$(state_get VALIDATOR_ADDRESS)
     [ -n "$addr" ] || die "configure-forger needs --address ${ADDR_HRP}1… (the registered validator account)"
     valid_address "$addr" || die "'$addr' is not a $NET address (${ADDR_HRP}1…)"
-    [ -f "$CONF_DIR/consensus-1.key" ] || die "no consensus-1.key here (iceroot-node consensus-key)"
+    [ -f "$CONF_DIR/consensus-1.key" ] || die "no consensus-1.key here (root-control consensus-key)"
     [ "${#relays[@]}" -le 3 ] || die "a forger takes one to three relays"
 
     step "validators.json"
@@ -808,7 +815,7 @@ cmd_configure_forger() {
         IFS=, read -r ip port nid <<<"$r"
         valid_ip "$ip" || die "relay '$r': '$ip' is not a plain IP address (host names are refused)"
         [[ $port =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "relay '$r': bad port"
-        valid_node_id "$nid" || die "relay '$r': node id must be 64 lowercase hex (iceroot-node node-id on the relay)"
+        valid_node_id "$nid" || die "relay '$r': node id must be 64 lowercase hex (root-control node-id on the relay)"
         json=$(jq -c --arg a "$ip" --argjson p "$port" --arg n "$nid" '. + [{address: $a, port: $p, nodeId: $n}]' <<<"$json")
     done
     jq -e '.forger.plugins[]? | select(.package == "heartwood-forger")' "$CONF_DIR/app.json" >/dev/null \
@@ -819,16 +826,16 @@ cmd_configure_forger() {
 
     step "Next"
     if [ "$(record_state)" = none ]; then
-        info "first start (validator never signed on $NET): iceroot-node forger-first-start"
+        info "first start (validator never signed on $NET): root-control forger-first-start"
     else
-        info "a signing record exists: iceroot-node forger-enable"
+        info "a signing record exists: root-control forger-enable"
     fi
 }
 
 cmd_allow_forger() {
     local ip=${1:-} remove=${2:-}
     need_hw
-    valid_ip "$ip" || die "usage: iceroot-node allow-forger IP  (plain IP, no host names or CIDR)"
+    valid_ip "$ip" || die "usage: root-control allow-forger IP  (plain IP, no host names or CIDR)"
     [ -f "$CONF_DIR/node-key.json" ] || die "no relay on this host"
     jq -e '.relay.plugins[]? | select(.package == "heartwood-p2p")' "$CONF_DIR/app.json" >/dev/null \
         || die "app.json has no heartwood-p2p entry in the relay profile"
@@ -857,7 +864,7 @@ cmd_forger_first_start() {
     [ "$(forger_relays_json)" != '[]' ] || die "no relays in app.json (configure-forger)"
     first=$(unit_name "$FIRST_UNIT_ROLE")
     unit_active forger && die "the forger service runs: a first start is only for a validator that never signed"
-    systemctl --user is-active --quiet "$first" 2>/dev/null && die "$first already runs (iceroot-node status)"
+    systemctl --user is-active --quiet "$first" 2>/dev/null && die "$first already runs (root-control status)"
     hw_role_online forger && die "a forger already runs under the heartwood supervisor: stop it first"
     [ "$(record_state)" = none ] || die "a signing record exists: never use --never-signed again; use forger-enable"
 
@@ -879,8 +886,8 @@ cmd_forger_first_start() {
         die "the first-start forger stopped; see the log above"
     fi
     info "it signs once the validator holds a seat and its slot comes (production starts"
-    info "2026-12-11 18:00 UTC on testnet). Watch: iceroot-node status / iceroot-node logs"
-    info "when status shows the signing record, switch to the service: iceroot-node forger-enable"
+    info "2026-12-11 18:00 UTC on testnet). Watch: root-control status / root-control logs"
+    info "when status shows the signing record, switch to the service: root-control forger-enable"
 }
 
 cmd_forger_enable() {
@@ -956,7 +963,7 @@ cmd_status() {
 # The doctor in brief, from its JSON report:
 #   - failures: always shown;
 #   - warnings: shown unless their check is in this host's hide list
-#     (iceroot-node doctor-ignore);
+#     (root-control doctor-ignore);
 #   - unknowns: left out. Most are checks the doctor cannot run as the node's
 #     user (the relay is non-dumpable, so its sockets are unreadable) or that
 #     need blocks or an outside view. `status --doctor` shows everything.
@@ -964,7 +971,7 @@ doctor_brief() {
     local json ign line counts nfail nwarn npass hidden
     json=$("$HW" doctor --network "$NET" --json 2>/dev/null) || true
     if ! jq -e '.findings | type == "array"' >/dev/null 2>&1 <<<"$json"; then
-        warn "could not read the doctor's report: iceroot-node status --doctor"
+        warn "could not read the doctor's report: root-control status --doctor"
         return 0
     fi
     ign=$(state_get DOCTOR_IGNORE)
@@ -987,7 +994,7 @@ doctor_brief() {
     if [ "$nfail" -gt 0 ]; then
         warn "doctor: $nfail fail, $nwarn warn ($tail): heartwood doctor explain <check>"
     elif [ "$nwarn" -gt 0 ]; then
-        warn "doctor: $nwarn warn ($tail): heartwood doctor explain <check>, or hide it: iceroot-node doctor-ignore <check>"
+        warn "doctor: $nwarn warn ($tail): heartwood doctor explain <check>, or hide it: root-control doctor-ignore <check>"
     else
         ok "doctor: no failures or warnings ($tail)"
     fi
@@ -1000,7 +1007,7 @@ cmd_doctor_ignore() {
     for a in "$@"; do
         case "$a" in
             --remove) remove=1 ;;
-            -*) die "usage: iceroot-node doctor-ignore [CHECK...] [--remove]" ;;
+            -*) die "usage: root-control doctor-ignore [CHECK...] [--remove]" ;;
             *)
                 [[ $a =~ ^[a-z]+(\.[a-z0-9-]+)+$ ]] || die "'$a' is not a check id (heartwood doctor checks)"
                 ids+=("$a") ;;
@@ -1010,7 +1017,7 @@ cmd_doctor_ignore() {
     if [ "${#ids[@]}" -eq 0 ]; then
         step "Doctor checks hidden from status ($NET)"
         if [ -n "$list" ]; then info "${list//,/, }"; else info "none"; fi
-        info "failures are always shown; iceroot-node status --doctor shows everything"
+        info "failures are always shown; root-control status --doctor shows everything"
         return
     fi
     need_hw
@@ -1063,7 +1070,7 @@ cmd_logs() {
             relay|forger) roles+=("$a") ;;
             first) roles+=("$FIRST_UNIT_ROLE") ;;
             *)
-                [[ $a =~ ^[1-9][0-9]*$ ]] || die "usage: iceroot-node logs [relay|forger|first] [LINES]"
+                [[ $a =~ ^[1-9][0-9]*$ ]] || die "usage: root-control logs [relay|forger|first] [LINES]"
                 lines=$a ;;
         esac
     done
@@ -1143,7 +1150,7 @@ cmd_log_level() {
             --file) target="file" ;;
             --all) target=all ;;
             --no-restart) restart=0 ;;
-            -*) die "usage: iceroot-node log-level [LEVEL] [--file|--all] [--no-restart]" ;;
+            -*) die "usage: root-control log-level [LEVEL] [--file|--all] [--no-restart]" ;;
             *)
                 [ -z "$level" ] || die "one level only"
                 grep -qw -- "$a" <<<"$LOG_LEVELS" || die "level must be one of: $LOG_LEVELS"
@@ -1155,7 +1162,7 @@ cmd_log_level() {
 
     if [ -z "$level" ]; then
         step "Log levels ($NET)"
-        info "console (journal, iceroot-node logs): $(env_value HEARTWOOD_LOG_LEVEL || true)"
+        info "console (journal, root-control logs): $(env_value HEARTWOOD_LOG_LEVEL || true)"
         info "file (-current.log, read by doctor):  $(env_value HEARTWOOD_LOG_LEVEL_FILE || true)"
         info "levels, most to least detail: debug info notice warning error critical alert emergency"
         return
@@ -1195,11 +1202,11 @@ cmd_log_level() {
     if [ "${#running[@]}" -eq 0 ]; then
         info "takes effect at the next start"
     elif [ "$restart" = 0 ]; then
-        info "takes effect at the next restart: iceroot-node restart"
+        info "takes effect at the next restart: root-control restart"
     elif confirm "    Restart ${running[*]} now so it takes effect?"; then
         cmd_restart all
     else
-        info "takes effect at the next restart: iceroot-node restart"
+        info "takes effect at the next restart: root-control restart"
     fi
 }
 
@@ -1260,7 +1267,7 @@ cmd_upgrade() {
     if systemctl --user is-active --quiet "$first" 2>/dev/null; then
         [ "$(record_state)" = none ] || die "the first-start forger has written a signing record: run forger-enable before upgrading"
         systemctl --user stop "$first"
-        warn "stopped the first-start forger; run iceroot-node forger-first-start again after the upgrade"
+        warn "stopped the first-start forger; run root-control forger-first-start again after the upgrade"
     fi
     role_stop forger
     role_stop relay
@@ -1273,7 +1280,7 @@ cmd_upgrade() {
     install_binary_from "$bin"
     if unit_exists relay; then
         role_start relay
-        wait_api 300 || warn "relay API did not come up: iceroot-node logs relay"
+        wait_api 300 || warn "relay API did not come up: root-control logs relay"
         if wait_synced "$sync_wait"; then ok "relay synced"; else warn "relay not synced after ${sync_wait}s"; fi
         check_chain || true
     fi
@@ -1307,9 +1314,9 @@ cmd_doctor() { need_hw; "$HW" doctor --network "$NET" "$@"; }
 
 usage() {
     cat <<EOF
-iceroot-node $TOOL_VERSION: install and manage IceRoot Heartwood nodes
+root-control $TOOL_VERSION: install and manage Heartwood nodes for the IceRoot network
 
-usage: iceroot-node [--network testnet|mainnet] [--yes] COMMAND [ARGS]
+usage: root-control [--network testnet|mainnet] [--yes] COMMAND [ARGS]
 
 Relay (every validator needs its own):
   check                       host checks (OS, NTP, CPU, RAM, disk, tools)
@@ -1345,7 +1352,8 @@ Manage:
                               always show); no CHECK lists the hidden ones
   doctor [ARGS]               heartwood doctor --network $NET [ARGS]
 
-Environment: ICEROOT_NETWORK, ICEROOT_NODE_PASS, ICEROOT_CONSENSUS_PASS, ICEROOT_FIREWALL=skip, NO_COLOR
+Environment: ROOT_CONTROL_NETWORK, ROOT_CONTROL_NODE_PASS, ROOT_CONTROL_CONSENSUS_PASS,
+             ROOT_CONTROL_FIREWALL=skip, NO_COLOR (older ICEROOT_* names still work)
 EOF
 }
 
@@ -1356,7 +1364,7 @@ main() {
             --network=*) NET=${1#*=}; shift ;;
             -y|--yes) YES=1; shift ;;
             -h|--help|help) SHOW_HELP=1; shift; break ;;
-            --version|version) printf 'iceroot-node %s\n' "$TOOL_VERSION"; exit 0 ;;
+            --version|version) printf 'root-control %s\n' "$TOOL_VERSION"; exit 0 ;;
             -*) die "unknown option $1" ;;
             *) break ;;
         esac
@@ -1392,7 +1400,7 @@ main() {
         fix-perms) cmd_fix_perms ;;
         doctor) cmd_doctor "$@" ;;
         doctor-ignore) cmd_doctor_ignore "$@" ;;
-        *) die "unknown command '$cmd' (iceroot-node --help)" ;;
+        *) die "unknown command '$cmd' (root-control --help)" ;;
     esac
 }
 

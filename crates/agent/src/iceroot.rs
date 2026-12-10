@@ -1,5 +1,5 @@
 //! Heartwood (IceRoot) nodes: live status of every node on this host, and the
-//! bundled node tool (`iceroot-node.sh`), run as the node's own account in a
+//! bundled node tool (`root-control.sh`), run as the node's own account in a
 //! PTY so its prompts (passphrases, confirmations) work as on the command line.
 //!
 //! Status comes from the host itself: the node's local API (sync, finality,
@@ -23,9 +23,9 @@ use tokio::process::Command;
 use crate::software;
 
 /// The node tool, bundled with the agent.
-pub const TOOL: &str = include_str!("iceroot-node.sh");
+pub const TOOL: &str = include_str!("root-control.sh");
 const TOOL_DIR: &str = "/run/server-manager";
-const TOOL_PATH: &str = "/run/server-manager/iceroot-node";
+const TOOL_PATH: &str = "/run/server-manager/root-control";
 /// Commands the tool needs (command, apt package).
 const NEEDS: &[(&str, &str)] = &[("curl", "curl"), ("tar", "tar"), ("sha256sum", "coreutils"), ("jq", "jq"), ("gpg", "gnupg")];
 /// The tool's commands the pane may run.
@@ -159,7 +159,7 @@ fn binary(a: &Account) -> PathBuf {
     a.home.join(".local/bin/heartwood")
 }
 fn state_file(a: &Account, net: &str) -> PathBuf {
-    a.home.join(".config/iceroot-node").join(format!("{net}.env"))
+    a.home.join(".config/root-control").join(format!("{net}.env"))
 }
 fn unit_name(net: &str, role: &str) -> String {
     format!("heartwood-{net}-{role}.service")
@@ -199,7 +199,7 @@ fn user_env(a: &Account, net: &str) -> Vec<String> {
         "LANG=C.UTF-8".into(),
         format!("XDG_RUNTIME_DIR={run}"),
         format!("DBUS_SESSION_BUS_ADDRESS=unix:path={run}/bus"),
-        format!("ICEROOT_NETWORK={net}"),
+        format!("ROOT_CONTROL_NETWORK={net}"),
     ]
 }
 
@@ -694,8 +694,8 @@ async fn doctor(a: &Account, n: &Net) -> Option<IceDoctor> {
     Some(parse_doctor(&text, o.status.code().unwrap_or(2)))
 }
 
-/// The doctor in brief from its JSON report, as `iceroot-node status` shows it: failures always,
-/// warnings unless their check is in the node's hide list (`iceroot-node doctor-ignore`, kept as
+/// The doctor in brief from its JSON report, as `root-control status` shows it: failures always,
+/// warnings unless their check is in the node's hide list (`root-control doctor-ignore`, kept as
 /// DOCTOR_IGNORE), and no unknowns: most are checks the doctor can't run as the node's user.
 fn doctor_brief(json: &[u8], hide: &str) -> Option<IceDoctor> {
     let v: Value = serde_json::from_slice(json).ok()?;
@@ -984,7 +984,7 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
         format!("--unit={unit}"),
         "--collect".into(),
         "--quiet".into(),
-        format!("--description=Server Manager: iceroot-node {} for {}", args.join(" "), a.name),
+        format!("--description=Server Manager: root-control {} for {}", args.join(" "), a.name),
         "--property=Type=exec".into(),
         format!("--uid={}", a.uid),
         format!("--gid={}", a.gid),
@@ -992,7 +992,7 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
         format!("--property=StandardOutput=truncate:{}", log.display()),
         "--property=StandardError=inherit".into(),
     ];
-    for e in user_env(&a, n.name).into_iter().chain(["NO_COLOR=1".into(), "TERM=dumb".into(), "ICEROOT_FIREWALL=skip".into()]) {
+    for e in user_env(&a, n.name).into_iter().chain(["NO_COLOR=1".into(), "TERM=dumb".into(), "ROOT_CONTROL_FIREWALL=skip".into()]) {
         cmd.push(format!("--setenv={e}"));
     }
     cmd.extend([
