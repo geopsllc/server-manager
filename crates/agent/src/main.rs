@@ -1622,6 +1622,16 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             info!(user = %s.username, node = %user, %network, cmd = %args.join(" "), "node tool job");
             Ok(done(iceroot::start_job(agent.iceroot, &user, &network, args, passphrase.map(|p| p.0), &pass_kind).await))
         }
+        Request::IceTbwSettings { session, user, settings } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, live = settings.enabled, "root-tbw settings");
+            Ok(done(iceroot::set_settings(agent.iceroot, &user, &settings).await))
+        }
+        Request::IceTbwPhrase { session, user, phrase } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "root-tbw recovery phrase");
+            Ok(done(iceroot::set_phrase(agent.iceroot, &user, &phrase.0).await))
+        }
         Request::IceCancel { session, user, network } => {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, node = %user, %network, "node tool job stopped");

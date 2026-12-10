@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceTbw, IceTbwStatus, IceUnit, IceUpdates, IceValidator, IceVersion};
+use proto::{IceChain, IceDoctor, IceJob, IceLogLine, IceNode, IceOverview, IceStep, IceTbw, IceTbwSettings, IceTbwStatus, IceUnit, IceUpdates, IceValidator, IceVersion};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
@@ -109,10 +109,14 @@ pub struct State {
     firewall: Mutex<Option<(Instant, String)>>,
     /// root-tbw status per account: when read, the status, or why there's none.
     tbw: Mutex<HashMap<String, TbwRead>>,
+    /// root-tbw's update check per account (wall clock, to compare with job logs).
+    tbw_upd: Mutex<HashMap<String, (SystemTime, TbwUpd)>>,
     /// Preview: jobs that "run" for a while (key -> started, args).
     pub mock_jobs: Mutex<HashMap<String, (Instant, i64, Vec<String>)>>,
     /// Preview: every job started (when, arguments), so updates stay done after a dismiss.
     pub mock_ran: Mutex<Vec<(Instant, Vec<String>)>>,
+    /// Preview: root-tbw's settings.
+    pub mock_tbw: Mutex<IceTbwSettings>,
 }
 
 impl State {
@@ -123,7 +127,7 @@ impl State {
                 let _ = std::fs::remove_file(f);
             }
         }
-        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), tbw: Default::default(), mock_jobs: Default::default(), mock_ran: Default::default() }
+        State { mock, cpu: Default::default(), slow: Default::default(), busy: Default::default(), jobs_dir, firewall: Default::default(), tbw: Default::default(), tbw_upd: Default::default(), mock_jobs: Default::default(), mock_ran: Default::default(), mock_tbw: Mutex::new(crate::mock_iceroot::tbw_settings()) }
     }
 }
 
@@ -866,6 +870,28 @@ fn strip_ansi(s: &str) -> String {
 
 /// Checks a command line for the tool: a known command, plain arguments.
 pub fn check_args(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        Some("tbw-install") => {
+            let [_, name, api, keep] = args else { bail!("tbw-install takes the validator name, the API (or -) and the keep address (or -)") };
+            if !tbw_name_ok(name) {
+                bail!("{name:?} isn't a validator name or tice1 address");
+            }
+            if api != "-" && !tbw_api_ok(api) {
+                bail!("{api:?} isn't an http(s) API address");
+            }
+            if keep != "-" && !tice_ok(keep) {
+                bail!("{keep:?} isn't a tice1 address");
+            }
+            return Ok(());
+        }
+        Some("tbw") => {
+            if args.len() != 2 || !TBW_ACTIONS.contains(&args[1].as_str()) {
+                bail!("unknown root-tbw command");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     // `tool-install [COMMAND…]`: clone root-control first, then run the command, if any.
     if args.first().is_some_and(|c| c == "tool-install") {
         return if args.len() == 1 { Ok(()) } else { check_args(&args[1..]) };
@@ -950,6 +976,25 @@ fn job_log(st: &State, user: &str, net: &str) -> PathBuf {
 /// What each command is called on the page.
 pub fn title(args: &[String]) -> String {
     let c = args.first().map(String::as_str).unwrap_or("");
+    if c == "tbw-install" {
+        return "Install root-tbw".into();
+    }
+    if c == "tbw" {
+        return match args.get(1).map(String::as_str).unwrap_or("") {
+            "start" => "Start root-tbw",
+            "stop" => "Stop root-tbw",
+            "restart" => "Restart root-tbw",
+            "reload" => "Reload root-tbw's config",
+            "check" => "Check root-tbw",
+            "settle-now" => "Settle ended intervals now",
+            "status" => "root-tbw status",
+            "logs" => "root-tbw log",
+            "upgrade" => "Update root-tbw",
+            "apply" => "Apply root-tbw's settings",
+            _ => "root-tbw",
+        }
+        .into();
+    }
     if c == "tool-install" {
         return match args.len() {
             1 => "Install root-control".into(),
@@ -1091,7 +1136,16 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
     }
     let installed = tool_path(&a).is_file();
     let mut args = args;
-    if args[0] == "tool-install" {
+    if args[0] == "tbw-install" {
+        if tbw_install(&a).is_some() {
+            bail!("root-tbw is already installed for {}", a.name);
+        }
+    } else if args[0] == "tbw" {
+        if tbw_install(&a).is_none() {
+            bail!("root-tbw isn't installed for {}", a.name);
+        }
+        st.tbw_upd.lock().unwrap().remove(&a.name);
+    } else if args[0] == "tool-install" {
         if installed {
             if args.len() == 1 {
                 bail!("root-control is already installed for {} (~/{TOOL_DIR})", a.name);
@@ -1116,7 +1170,7 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
         format!("--unit={unit}"),
         "--collect".into(),
         "--quiet".into(),
-        format!("--description=Server Manager: root-control {} for {}", args.join(" "), a.name),
+        format!("--description=Server Manager: {} for {}", if args[0].starts_with("tbw") { args.join(" ") } else { format!("root-control {}", args.join(" ")) }, a.name),
         "--property=Type=exec".into(),
         format!("--uid={}", a.uid),
         format!("--gid={}", a.gid),
@@ -1152,7 +1206,29 @@ fn job_script(net: &str) -> String {
     format!(
         r#"printf '{TITLE_MARK}%s\n' "$1"; shift
 rc="$HOME/{TOOL_DIR}/root-control"
+tbw() {{
+  t=""
+  for p in /usr/local/bin/root-tbw "$HOME/.local/bin/root-tbw"; do [ -x "$p" ] && {{ t=$p; break; }}; done
+  [ -n "$t" ] || {{ echo "root-tbw isn't installed"; return 1; }}
+  case "$1" in
+    apply) "$t" check || return; echo; "$t" reload || echo "==> The service isn't running: the settings apply when it starts" ;;
+    logs) "$t" logs -n 200 ;;
+    *) "$t" "$1" ;;
+  esac
+}}
 job() {{
+  if [ "$1" = tbw ]; then tbw "$2"; return; fi
+  if [ "$1" = tbw-install ]; then
+    echo "==> Installing root-tbw from {TBW_INSTALL}"
+    echo "    rootless (a user service, ~/.local/bin), in shadow mode: nothing is sent until payouts are enabled"
+    f=$(mktemp) || return
+    curl --proto =https --tlsv1.2 -fsSL -o "$f" {TBW_INSTALL} || {{ rm -f "$f"; return 1; }}
+    api=$3; [ "$api" = - ] && api=""
+    keep=$4; [ "$keep" = - ] && keep=""
+    TBW_VALIDATOR="$2" TBW_API="$api" TBW_KEEP="$keep" /bin/bash "$f" --rootless -y; r=$?
+    rm -f "$f"
+    return $r
+  fi
   if [ "$1" = tool-install ]; then
     shift
     echo "==> Cloning {TOOL_URL} into ~/{TOOL_DIR}"
@@ -1421,6 +1497,57 @@ mod tests {
     }
 
     #[test]
+    fn tbw_config_edits() {
+        let t = "# root-tbw\n[network]\napi = \"https://api-testnet.iceroot.com/api\"\n\n[payout]\n# false = shadow\nenabled = false\nmemo = \"a \\\"b\\\" - sharing\"\nmax_fee = 1 # ROOT\n# keep_address = \"tice1...\"\n";
+        assert_eq!(toml_get(t, "network", "api").as_deref(), Some("https://api-testnet.iceroot.com/api"));
+        assert_eq!(toml_get(t, "payout", "memo").as_deref(), Some("a \"b\" - sharing"));
+        assert_eq!(toml_get(t, "payout", "max_fee").as_deref(), Some("1"));
+        assert_eq!(toml_get(t, "payout", "keep_address"), None);
+        assert_eq!(toml_get(t, "network", "enabled"), None);
+        let u = toml_set(t, "payout", "enabled", Some("true"));
+        assert!(u.contains("# false = shadow\nenabled = true\n"));
+        let u = toml_set(&u, "payout", "keep_address", Some(&toml_str("tice1x")));
+        assert!(u.contains("\nkeep_address = \"tice1x\"\n") && !u.contains("# keep_address"));
+        let u = toml_set(&u, "payout", "keep_address", None);
+        assert!(u.contains("# keep_address = \"tice1x\""));
+        assert_eq!(toml_get(&u, "payout", "keep_address"), None);
+        let u = toml_set(&u, "payout", "delay_minutes", Some("10"));
+        assert!(u.contains("[payout]\ndelay_minutes = 10\n"));
+        let u = toml_set(&u, "validator", "name", Some(&toml_str("frost")));
+        assert!(u.ends_with("\n[validator]\nname = \"frost\"\n"));
+        assert_eq!(toml_get(&u, "payout", "memo"), toml_get(t, "payout", "memo"));
+        assert_eq!(toml_str(r#"x"y\z"#), r#""x\"y\\z""#);
+    }
+
+    #[test]
+    fn tbw_args_and_phrase() {
+        let v = |a: &[&str]| check_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let addr = "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5";
+        assert!(v(&["tbw-install", "frostbyte", "-", "-"]).is_ok());
+        assert!(v(&["tbw-install", "frostbyte", "http://127.0.0.1:17669/api", addr]).is_ok());
+        assert!(v(&["tbw-install", "frost byte", "-", "-"]).is_err());
+        assert!(v(&["tbw-install", "frostbyte", "ftp://x", "-"]).is_err());
+        assert!(v(&["tbw-install", "frostbyte", "-", "tice1abc"]).is_err());
+        assert!(v(&["tbw-install", "frostbyte"]).is_err());
+        assert!(v(&["tbw", "upgrade"]).is_ok() && v(&["tbw", "apply"]).is_ok());
+        assert!(v(&["tbw", "init"]).is_err() && v(&["tbw", "logs", "-f"]).is_err());
+        let p = "Abandon  ".to_string() + &["abandon"; 22].join(" ") + " art";
+        assert_eq!(normalize_phrase(&p).unwrap().split(' ').count(), 24);
+        assert!(normalize_phrase("one two three").is_err());
+        assert!(normalize_phrase(&(["abandon"; 11].join(" ") + " 4rt")).is_err());
+        let ok = IceTbwSettings { api: "http://127.0.0.1:17669/api".into(), name: "frostbyte".into(), memo: "m".into(), delay_minutes: 5, min_amount: "0".into(), max_fee: "0.5".into(), ..Default::default() };
+        assert!(check_settings(&ok).is_ok());
+        assert!(check_settings(&IceTbwSettings { max_fee: "0.000".into(), ..ok.clone() }).is_err());
+        assert!(check_settings(&IceTbwSettings { min_amount: "1e3".into(), ..ok.clone() }).is_err());
+        assert!(check_settings(&IceTbwSettings { delay_minutes: 721, ..ok.clone() }).is_err());
+        assert!(check_settings(&IceTbwSettings { memo: "a\nb".into(), ..ok.clone() }).is_err());
+        let u = parse_tbw_check("installed  0.1.1\nlatest     0.1.2 (v0.1.2)\nan upgrade is available: root-tbw upgrade\n");
+        assert_eq!((u.version.as_str(), u.latest.as_str(), u.update), ("0.1.1", "0.1.2", true));
+        assert!(!parse_tbw_check("installed  0.1.2\nlatest     0.1.2 (v0.1.2)\nup to date\n").update);
+        assert_eq!(title(&["tbw".into(), "upgrade".into()]), "Update root-tbw");
+    }
+
+    #[test]
     fn titles() {
         let t = |v: &[&str]| title(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(t(&["restart", "relay"]), "Restart the relay");
@@ -1439,6 +1566,35 @@ mod tests {
 
 const TBW_EVERY: Duration = Duration::from_secs(30);
 const TBW_UNIT: &str = "root-tbw.service";
+/// root-tbw's installer (it also upgrades), on its main branch (IceRoot testnet).
+const TBW_INSTALL: &str = "https://raw.githubusercontent.com/geopsllc/root-tbw/main/install.sh";
+/// `tbw ACTION` jobs: root-tbw's own commands, plus `apply` (check, then reload).
+const TBW_ACTIONS: &[&str] = &["start", "stop", "restart", "reload", "check", "settle-now", "status", "logs", "upgrade", "apply"];
+/// How often `root-tbw upgrade --check` asks GitHub.
+const TBW_UPD_EVERY: Duration = Duration::from_secs(1800);
+
+#[derive(Clone, Default)]
+struct TbwUpd {
+    version: String,
+    latest: String,
+    update: bool,
+    at: i64,
+    error: String,
+}
+
+fn tice_ok(a: &str) -> bool {
+    a.len() == 63 && a.starts_with("tice1") && a[5..].bytes().all(|b| b"qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(&b))
+}
+fn tbw_name_ok(n: &str) -> bool {
+    tice_ok(n) || ((1..=64).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+}
+fn tbw_api_ok(u: &str) -> bool {
+    (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= 200 && u.bytes().all(|b| b.is_ascii_alphanumeric() || b".:/-_[]%".contains(&b))
+}
+fn amount_ok(v: &str) -> bool {
+    let (i, f) = v.split_once('.').unwrap_or((v, "0"));
+    (1..=12).contains(&i.len()) && (1..=18).contains(&f.len()) && i.bytes().chain(f.bytes()).all(|b| b.is_ascii_digit())
+}
 
 /// Where root-tbw lives for an account: its config and binary.
 fn tbw_install(a: &Account) -> Option<(PathBuf, PathBuf)> {
@@ -1467,7 +1623,9 @@ async fn tbw_all(st: &'static State) -> Vec<IceTbw> {
     let mut out = vec![];
     for a in candidates() {
         let Some((cfg, bin)) = tbw_install(&a) else { continue };
-        let mut t = IceTbw { user: a.name.clone(), service: tbw_service_kind(&a).into(), ..Default::default() };
+        let mut t = IceTbw { user: a.name.clone(), service: tbw_service_kind(&a).into(), config: tbw_settings(&cfg), ..Default::default() };
+        let u = tbw_update(st, &a, &bin).await;
+        (t.version, t.latest, t.update, t.update_at, t.update_error) = (u.version, u.latest, u.update, u.at, u.error);
         if !t.service.is_empty() {
             let mut c = std::process::Command::new("systemctl");
             if t.service == "user" {
@@ -1520,4 +1678,270 @@ fn tbw_error(stderr: &str) -> String {
     }
     let line = strip_ansi(stderr).lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("Usage") && !l.starts_with("For more")).unwrap_or("").to_string();
     if line.is_empty() { "root-tbw status failed".into() } else { line.trim_start_matches("Error: ").trim_start_matches("error: ").to_string() }
+}
+
+// ---------- root-tbw: settings, recovery phrase, update check ----------
+
+/// A key's value in `[section]` of a TOML file, as written (quotes removed from strings).
+fn toml_get(text: &str, section: &str, key: &str) -> Option<String> {
+    let mut cur = String::new();
+    for l in text.lines() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            cur = t[1..t.len() - 1].trim().to_string();
+            continue;
+        }
+        if cur != section {
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else { continue };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        if let Some(rest) = v.strip_prefix('"') {
+            let mut out = String::new();
+            let mut it = rest.chars();
+            while let Some(c) = it.next() {
+                match c {
+                    '"' => break,
+                    '\\' => match it.next() {
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some(o) => out.push(o),
+                        None => {}
+                    },
+                    o => out.push(o),
+                }
+            }
+            return Some(out);
+        }
+        return Some(v.split('#').next().unwrap_or("").trim().to_string());
+    }
+    None
+}
+
+/// Set (or with None, comment out) `key` in `[section]`, keeping every other line. A
+/// commented-out `# key = …` in the section is replaced in place; a missing key goes
+/// right after the section header; a missing section goes at the end.
+fn toml_set(text: &str, section: &str, key: &str, value: Option<&str>) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut cur = String::new();
+    let (mut header, mut active, mut commented) = (None, None, None);
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            cur = t[1..t.len() - 1].trim().to_string();
+            if cur == section && header.is_none() {
+                header = Some(i);
+            }
+            continue;
+        }
+        if cur != section {
+            continue;
+        }
+        let is_key = |s: &str| s.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+        if active.is_none() && is_key(t) {
+            active = Some(i);
+        } else if commented.is_none() && t.strip_prefix('#').is_some_and(|r| is_key(r.trim_start())) {
+            commented = Some(i);
+        }
+    }
+    let line = value.map(|v| format!("{key} = {v}"));
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match (active, line) {
+        (Some(i), Some(l)) => out[i] = l,
+        (Some(i), None) => out[i] = format!("# {}", lines[i].trim()),
+        (None, None) => {}
+        (None, Some(l)) => match (commented, header) {
+            (Some(i), _) => out[i] = l,
+            (None, Some(h)) => out.insert(h + 1, l),
+            (None, None) => {
+                out.push(String::new());
+                out.push(format!("[{section}]"));
+                out.push(l);
+            }
+        },
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+fn toml_str(v: &str) -> String {
+    let mut s = String::from("\"");
+    for c in v.chars() {
+        match c {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            c => s.push(c),
+        }
+    }
+    s.push('"');
+    s
+}
+
+/// A file in the account's home, read as root only when it's a plain file (no link).
+fn read_plain(p: &Path) -> Option<String> {
+    let m = std::fs::symlink_metadata(p).ok()?;
+    if !m.file_type().is_file() {
+        return None;
+    }
+    std::fs::read_to_string(p).ok()
+}
+
+/// The secret file root-tbw reads: `secret_file` relative to the config's folder, which
+/// must stay inside it.
+fn tbw_secret_path(cfg: &Path, text: &str) -> Result<PathBuf> {
+    let name = toml_get(text, "payout", "secret_file").unwrap_or_else(|| "secret.toml".into());
+    if name.is_empty() || name.starts_with('/') || name.split('/').any(|c| c == ".." || c.is_empty()) {
+        bail!("payout.secret_file isn't a file in ~/.root-tbw; set the phrase on the server");
+    }
+    Ok(cfg.parent().unwrap_or(Path::new(".")).join(name))
+}
+
+fn tbw_settings(cfg: &Path) -> Option<IceTbwSettings> {
+    let text = read_plain(cfg)?;
+    let g = |s: &str, k: &str| toml_get(&text, s, k).unwrap_or_default();
+    let phrase = tbw_secret_path(cfg, &text).ok().and_then(|p| read_plain(&p)).is_some_and(|t| toml_get(&format!("[s]\n{t}"), "s", "phrase").is_some_and(|p| !p.trim().is_empty()));
+    Some(IceTbwSettings {
+        api: g("network", "api"),
+        name: g("validator", "name"),
+        enabled: toml_get(&text, "payout", "enabled").is_none_or(|v| v == "true"),
+        memo: g("payout", "memo"),
+        keep_address: g("payout", "keep_address"),
+        delay_minutes: toml_get(&text, "payout", "delay_minutes").and_then(|v| v.parse().ok()).unwrap_or(5),
+        min_amount: toml_get(&text, "payout", "min_amount").unwrap_or_else(|| "0".into()),
+        max_fee: toml_get(&text, "payout", "max_fee").unwrap_or_else(|| "1".into()),
+        phrase,
+    })
+}
+
+/// Write a file as the account (so a link it planted can't redirect a root write), 0600.
+async fn write_as(a: &Account, path: &Path, content: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let p = path.display().to_string();
+    let mut c = as_user(a, "", "/bin/sh", &["-c", r#"umask 077 && cat > "$1.sm-new" && chmod 600 "$1.sm-new" && mv -f "$1.sm-new" "$1""#, "write", &p]);
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let mut child = Command::from(c).kill_on_drop(true).spawn().context("running runuser")?;
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    stdin.write_all(content.as_bytes()).await?;
+    drop(stdin);
+    let o = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output()).await.context("timed out")??;
+    if !o.status.success() {
+        bail!("couldn't write {}: {}", path.display(), String::from_utf8_lossy(&o.stderr).trim());
+    }
+    Ok(())
+}
+
+pub fn check_settings(s: &IceTbwSettings) -> Result<()> {
+    if !tbw_api_ok(&s.api) {
+        bail!("the API must be an http(s) address");
+    }
+    if !tbw_name_ok(&s.name) {
+        bail!("the validator is a name (letters, digits, . _ -) or a tice1 address");
+    }
+    if s.memo.len() > 255 || s.memo.chars().any(char::is_control) {
+        bail!("the memo is one line of at most 255 bytes");
+    }
+    if !s.keep_address.is_empty() && !tice_ok(&s.keep_address) {
+        bail!("the keep address must be a tice1 address, or empty");
+    }
+    if s.delay_minutes > 720 {
+        bail!("the delay is at most 720 minutes");
+    }
+    if !amount_ok(&s.min_amount) || !amount_ok(&s.max_fee) {
+        bail!("amounts are ROOT, like 0 or 0.25");
+    }
+    if s.max_fee.trim_matches(|c| c == '0' || c == '.').is_empty() {
+        bail!("the maximum fee must be above zero");
+    }
+    Ok(())
+}
+
+/// Save the settings into ~/.root-tbw/config.toml, changing only their lines.
+pub async fn set_settings(st: &State, user: &str, s: &IceTbwSettings) -> Result<String> {
+    check_settings(s)?;
+    if st.mock {
+        let mut m = st.mock_tbw.lock().unwrap();
+        *m = IceTbwSettings { phrase: m.phrase, ..s.clone() };
+        return Ok("Saved".into());
+    }
+    let a = account(user)?;
+    let (cfg, _) = tbw_install(&a).with_context(|| format!("root-tbw isn't installed for {}", a.name))?;
+    let mut t = read_plain(&cfg).context("can't read root-tbw's config")?;
+    t = toml_set(&t, "network", "api", Some(&toml_str(&s.api)));
+    t = toml_set(&t, "validator", "name", Some(&toml_str(&s.name)));
+    t = toml_set(&t, "payout", "enabled", Some(if s.enabled { "true" } else { "false" }));
+    t = toml_set(&t, "payout", "memo", Some(&toml_str(&s.memo)));
+    t = toml_set(&t, "payout", "keep_address", (!s.keep_address.is_empty()).then(|| toml_str(&s.keep_address)).as_deref());
+    t = toml_set(&t, "payout", "delay_minutes", Some(&s.delay_minutes.to_string()));
+    t = toml_set(&t, "payout", "min_amount", Some(&toml_str(&s.min_amount)));
+    t = toml_set(&t, "payout", "max_fee", Some(&toml_str(&s.max_fee)));
+    write_as(&a, &cfg, &t).await?;
+    Ok("Saved".into())
+}
+
+/// A recovery phrase as root-tbw wants it: 12 to 24 lowercase words, single spaces.
+pub fn normalize_phrase(p: &str) -> Result<String> {
+    let words: Vec<String> = p.split_whitespace().map(str::to_lowercase).collect();
+    if ![12, 15, 18, 21, 24].contains(&words.len()) || words.iter().any(|w| !w.bytes().all(|b| b.is_ascii_lowercase())) {
+        bail!("a recovery phrase is 12 to 24 words of letters (usually 24)");
+    }
+    Ok(words.join(" "))
+}
+
+/// Write the payout address's phrase into root-tbw's secret file (as the account, 0600).
+pub async fn set_phrase(st: &State, user: &str, phrase: &str) -> Result<String> {
+    let p = normalize_phrase(phrase)?;
+    if st.mock {
+        st.mock_tbw.lock().unwrap().phrase = true;
+        return Ok("Saved the recovery phrase".into());
+    }
+    let a = account(user)?;
+    let (cfg, _) = tbw_install(&a).with_context(|| format!("root-tbw isn't installed for {}", a.name))?;
+    let text = read_plain(&cfg).context("can't read root-tbw's config")?;
+    let path = tbw_secret_path(&cfg, &text)?;
+    write_as(&a, &path, &format!("# 24-word recovery phrase of the payout address (written by Server Manager)\nphrase = {}\n", toml_str(&p))).await?;
+    Ok("Saved the recovery phrase".into())
+}
+
+/// The last update check, and a new one in the background when it's due (or a job ran since).
+async fn tbw_update(st: &'static State, a: &Account, bin: &Path) -> TbwUpd {
+    let last = st.tbw_upd.lock().unwrap().get(&a.name).cloned();
+    let job_at = NETS.iter().filter_map(|n| std::fs::metadata(job_log(st, &a.name, n.name)).and_then(|m| m.modified()).ok()).max();
+    let stale = match &last {
+        None => true,
+        Some((t, _)) => t.elapsed().map_or(true, |e| e > TBW_UPD_EVERY) || job_at.is_some_and(|j| j > *t),
+    };
+    let mut running = false;
+    for n in NETS {
+        running |= unit_running(&job_unit(&a.name, n.name)).await;
+    }
+    if stale && !running {
+        let (a2, bin) = (a.clone(), bin.display().to_string());
+        spawn_once(st, format!("{}/tbw-update", a.name), async move {
+            let at = SystemTime::now();
+            let c = as_user(&a2, "", &bin, &["upgrade", "--check"]);
+            let u = match output(c, Duration::from_secs(60)).await {
+                Ok(o) => {
+                    let mut u = parse_tbw_check(&strip_ansi(&String::from_utf8_lossy(&o.stdout)));
+                    if !o.status.success() || u.latest.is_empty() {
+                        u.error = tbw_error(&String::from_utf8_lossy(&o.stderr));
+                    }
+                    u
+                }
+                Err(e) => TbwUpd { error: format!("{e:#}"), ..Default::default() },
+            };
+            st.tbw_upd.lock().unwrap().insert(a2.name.clone(), (at, TbwUpd { at: now(), ..u }));
+        });
+    }
+    last.map(|l| l.1).unwrap_or_default()
+}
+
+/// `root-tbw upgrade --check`: "installed  0.1.1", "latest     0.1.2 (v0.1.2)", then
+/// "an upgrade is available…" or "up to date".
+fn parse_tbw_check(text: &str) -> TbwUpd {
+    let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
+    TbwUpd { version: field("installed"), latest: field("latest"), update: text.contains("an upgrade is available"), ..Default::default() }
 }

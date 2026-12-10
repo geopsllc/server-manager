@@ -51,7 +51,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
         missing_tools: vec![],
         job,
         jobs: jobs(st),
-        tbw: vec![tbw(t, height)],
+        tbw: tbw(st, t, height).into_iter().collect(),
         tool_users: vec!["node".into()],
         nodes: vec![IceNode {
             user: "node".into(),
@@ -130,6 +130,24 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         return v;
     }
     match args.first().map(String::as_str).unwrap_or("") {
+        "tbw-install" => vec![
+            ("Installing root-tbw from https://raw.githubusercontent.com/geopsllc/root-tbw/main/install.sh", "    rootless (a user service, ~/.local/bin), in shadow mode: nothing is sent until payouts are enabled"),
+            ("downloading root-tbw v0.1.2 (x86_64)", "==> checksum OK\n==> installed root-tbw 0.1.2 to /home/node/.local/bin"),
+            ("wrote /home/node/.root-tbw/config.toml (payouts in SHADOW mode: nothing is sent until you set payout.enabled = true)", "warning: no phrase yet: add it to /home/node/.root-tbw/secret.toml before you enable payouts"),
+            ("initialising the database", "database ready"),
+            ("installing the user service", "Created symlink '/home/node/.config/systemd/user/default.target.wants/root-tbw.service'."),
+        ],
+        "tbw" => match args.get(1).map(String::as_str).unwrap_or("") {
+            "upgrade" => vec![("upgrading to v0.1.2", "==> checksum OK\n==> restarting the user service on the new binary"), ("upgraded to root-tbw 0.1.2, service restarted", "")],
+            "check" | "apply" => vec![
+                ("root-tbw check", "api         OK, testnet, chain 17668, block 412,331\nvalidator   frostbyte (tice1qqnx…nmc5), active, rank 7\nterms       5% every 1 day, paid from tice1qqnx…nmc5\npayouts     SHADOW mode: intervals are checked and payouts recorded, nothing is sent"),
+                ("root-tbw reload", "config reloaded"),
+            ],
+            "logs" => vec![("root-tbw logs -n 200", "2026-12-10T20:41:02+00:00 root-tbw[2211]: interval 412 settled: 41 voters, 10.24 ROOT\n2026-12-10T20:41:32+00:00 root-tbw[2211]: synced to block 412,331")],
+            "settle-now" => vec![("root-tbw settle-now", "asked the service to check the ended intervals now")],
+            "status" => vec![("root-tbw status", "frostbyte on testnet · 5% daily · interval ends in 4 h")],
+            _ => vec![("root-tbw", "done")],
+        },
         "update" => match args.get(1).map(String::as_str) {
             Some("self") => vec![("Update root-control", "updated 0f96bed -> 7c41d2e\n    7c41d2e status: show the doctor's hidden checks")],
             Some("core") => vec![
@@ -253,7 +271,16 @@ pub fn logs(roles: &[&str], cursor: &str, lines: u32) -> (Vec<IceLogLine>, Strin
 const ROOT: u128 = 1_000_000_000_000_000_000;
 
 /// root-tbw beside the node: live, 5% daily, a block about every 53 rounds.
-fn tbw(t: i64, height: u64) -> IceTbw {
+fn tbw(st: &State, t: i64, height: u64) -> Option<IceTbw> {
+    let ran = st.mock_ran.lock().unwrap().iter().map(|r| r.1.clone()).collect::<Vec<_>>();
+    let did = |a: &[&str]| ran.iter().any(|r| r.iter().map(String::as_str).eq(a.iter().copied()));
+    let installed = std::env::var_os("SM_MOCK_NO_TBW").is_none() || ran.iter().any(|r| r[0] == "tbw-install");
+    if !installed {
+        return None;
+    }
+    let upgraded = did(&["tbw", "upgrade"]) || ran.iter().any(|r| r[0] == "tbw-install");
+    let stopped = ran.iter().rev().find(|r| r[0] == "tbw" && ["stop", "start", "restart"].contains(&r[1].as_str())).is_some_and(|r| r[1] == "stop");
+    let settings = st.mock_tbw.lock().unwrap().clone();
     let day = 86_400_i64;
     let start = t - t.rem_euclid(day) + 18 * 3600 - if t.rem_euclid(day) < 18 * 3600 { day } else { 0 };
     let ms = |s: i64| s * 1000;
@@ -300,19 +327,26 @@ fn tbw(t: i64, height: u64) -> IceTbw {
             voters: 41,
         })
         .collect();
-    IceTbw {
+    let version = if upgraded { "0.1.2" } else { "0.1.1" };
+    Some(IceTbw {
         user: "node".into(),
-        service: "system".into(),
-        active: "active".into(),
+        service: "user".into(),
+        active: if stopped { "inactive" } else { "active" }.into(),
+        version: version.into(),
+        latest: "0.1.2".into(),
+        update: !upgraded,
+        update_at: t - 600,
+        update_error: String::new(),
+        config: Some(settings.clone()),
         since: t - 2 * day - 3000,
         restarts: 0,
         error: String::new(),
         read_at: t - 12,
         status: Some(IceTbwStatus {
-            version: "0.1.1".into(),
+            version: version.into(),
             validator: IceTbwValidator { name: "frostbyte".into(), address: "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5".into(), network: "testnet".into(), chain_id: 17668 },
-            live: true,
-            running: true,
+            live: settings.enabled,
+            running: !stopped,
             indexed: IceTbwIndexed { height: Some(height), at: Some(ms(t - (t % 8))) },
             terms: Some(IceTbwTerms { share_bp: 500, days: 1, payout: "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5".into(), interval_start: ms(start), interval_end: ms(start + day), window_end: ms(start + 2 * day) }),
             pending_terms: None,
@@ -325,5 +359,22 @@ fn tbw(t: i64, height: u64) -> IceTbw {
             paid: IceTbwPaid { count: 38, total: amt(389.12), fees: amt(0.152), failed: 0, pending: 1 },
             payouts,
         }),
+    })
+}
+
+/// root-tbw's settings at the start of a preview: live, with a phrase; as a fresh install
+/// leaves them (shadow, no phrase) when the preview starts without root-tbw.
+pub fn tbw_settings() -> proto::IceTbwSettings {
+    let fresh = std::env::var_os("SM_MOCK_NO_TBW").is_some();
+    proto::IceTbwSettings {
+        api: "http://127.0.0.1:17669/api".into(),
+        name: "frostbyte".into(),
+        enabled: !fresh,
+        memo: "frostbyte - reward sharing".into(),
+        keep_address: String::new(),
+        delay_minutes: 5,
+        min_amount: "0".into(),
+        max_fee: "1".into(),
+        phrase: !fresh,
     }
 }

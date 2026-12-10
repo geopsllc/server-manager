@@ -971,6 +971,25 @@ export interface IceTbw {
   error: string;
   read_at: number;
   status: IceTbwStatus | null;
+  version: string;
+  latest: string;
+  update: boolean;
+  update_at: number;
+  update_error: string;
+  config: IceTbwSettings | null;
+}
+
+export interface IceTbwSettings {
+  api: string;
+  name: string;
+  enabled: boolean;
+  memo: string;
+  keep_address: string;
+  delay_minutes: number;
+  min_amount: string;
+  max_fee: string;
+  /** The secret file holds a phrase (never sent). */
+  phrase: boolean;
 }
 
 export interface IceTbwStatus {

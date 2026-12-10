@@ -292,10 +292,18 @@ pub enum Request {
     Processes { session: SessionToken },
     /// Heartwood nodes on this host: live status of each.
     IceOverview { session: SessionToken },
+    /// Change root-tbw's settings (~/.root-tbw/config.toml of `user`); then run
+    /// `tbw apply` as a job to check and reload them.
+    IceTbwSettings { session: SessionToken, user: String, settings: IceTbwSettings },
+    /// Write the payout address's recovery phrase to root-tbw's secret file (replacing
+    /// any there). It is never read back.
+    IceTbwPhrase { session: SessionToken, user: String, phrase: Secret },
     /// Run one of root-control's commands as the node's account (its own copy in
     /// ~/root-control; `tool-install` clones it first), in the background (its own
     /// systemd unit). `passphrase`, for `pass_kind` "node" or
     /// "consensus": written to that passphrase file first (else the tool makes one).
+    /// Also root-tbw: `tbw-install NAME API|- KEEP|-` (rootless, from GitHub) and
+    /// `tbw start|stop|restart|reload|check|settle-now|status|logs|upgrade|apply`.
     IceJob {
         session: SessionToken,
         user: String,
@@ -1956,6 +1964,45 @@ pub struct IceTbw {
     /// Unix seconds when the status was read.
     pub read_at: i64,
     pub status: Option<IceTbwStatus>,
+    /// `root-tbw --version` ("" = not read yet).
+    #[serde(default)]
+    pub version: String,
+    /// The newest release, from `root-tbw upgrade --check` ("" = not checked yet).
+    #[serde(default)]
+    pub latest: String,
+    /// A newer release than the installed one is out.
+    #[serde(default)]
+    pub update: bool,
+    /// Unix seconds of that check, and why it failed.
+    #[serde(default)]
+    pub update_at: i64,
+    #[serde(default)]
+    pub update_error: String,
+    /// The settings this page can change, from ~/.root-tbw/config.toml.
+    #[serde(default)]
+    pub config: Option<IceTbwSettings>,
+}
+
+/// root-tbw's settings in ~/.root-tbw/config.toml that the page shows and changes (the
+/// share, interval and payout address are on-chain terms, set from the wallet).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IceTbwSettings {
+    /// [network] api
+    pub api: String,
+    /// [validator] name
+    pub name: String,
+    /// [payout] enabled: false = shadow mode.
+    pub enabled: bool,
+    pub memo: String,
+    /// "" = the rest of the pool stays with the validator account.
+    pub keep_address: String,
+    pub delay_minutes: u32,
+    /// ROOT, as written in the file.
+    pub min_amount: String,
+    pub max_fee: String,
+    /// The secret file holds a recovery phrase (never sent to the page). Ignored on save.
+    #[serde(default)]
+    pub phrase: bool,
 }
 
 /// `root-tbw status --json` (0.1.1 and later). Amounts are base-unit strings, times unix ms.

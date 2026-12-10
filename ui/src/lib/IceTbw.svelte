@@ -5,7 +5,26 @@
   import { ago, duration } from './format';
   import type { IceTbw } from './types';
 
-  let { tbw, now }: { tbw: IceTbw; now: number } = $props();
+  let {
+    tbw,
+    now,
+    admin = false,
+    busy = false,
+    run,
+    ondialog,
+  }: {
+    tbw: IceTbw;
+    now: number;
+    admin?: boolean;
+    /** A job runs for this account: the buttons wait. */
+    busy?: boolean;
+    /** Run `root-tbw ACTION` as a job. */
+    run?: (action: string) => void;
+    ondialog?: (kind: 'settings' | 'phrase') => void;
+  } = $props();
+  const version = $derived(tbw.version || tbw.status?.version || '');
+  const verTitle = $derived(tbw.update_error ? `Couldn't check for updates: ${tbw.update_error}` : tbw.update_at ? `Checked ${ago(tbw.update_at * 1000)}` : 'Checking for updates…');
+  const svcBtns = $derived(tbw.active === 'active' ? ['restart', 'stop'] : ['start']);
   let s = $derived(tbw.status);
   const nowMs = $derived(now * 1000);
 
@@ -33,7 +52,11 @@
 </script>
 
 <Card title="Reward sharing" icon="users" span={6}>
-  {#snippet extra()}<span class="faint small">root-tbw {s?.version ?? ''} · {tbw.user}</span>{/snippet}
+  {#snippet extra()}
+    <span class="faint small">{tbw.user}</span>
+    {#if tbw.update}<span class="pill warn" title={verTitle}>root-tbw {version} → {tbw.latest}</span>
+    {:else if version}<span class="pill {tbw.latest && !tbw.update_error ? 'ok' : ''}" title={verTitle}>root-tbw {version}{tbw.latest && !tbw.update_error ? ' · current' : ''}</span>{/if}
+  {/snippet}
   <div class="vhead">
     {#if tbw.service}<span class="pill {unitCls(tbw.active)}">{tbw.active || 'unknown'}</span>{:else}<span class="pill warn">no service</span>{/if}
     {#if s}<span class="pill {s.live ? 'ok' : 'accent'}">{s.live ? 'live payouts' : 'shadow: nothing is sent'}</span>{/if}
@@ -59,6 +82,24 @@
     </dl>
   {:else if !tbw.error}
     <p class="muted small">Reading root-tbw's status…</p>
+  {/if}
+  {#if tbw.config}
+    {@const c = tbw.config}
+    <dl class="cfg">
+      <dt>Payouts</dt><dd>{c.enabled ? 'live' : 'shadow'} · phrase {c.phrase ? 'set' : 'not set'}{c.keep_address ? ' · keeps the rest' : ''} · delay {c.delay_minutes} min · fee ≤ {c.max_fee} ROOT</dd>
+      <dt>API</dt><dd class="mono small">{c.api}</dd>
+    </dl>
+  {/if}
+  {#if admin && run}
+    <div class="btns">
+      <button disabled={busy || !tbw.update} title={tbw.update ? `root-tbw upgrade: ${version} → ${tbw.latest}` : 'root-tbw is current'} onclick={() => run('upgrade')}>Update</button>
+      <button disabled={busy || !tbw.config} onclick={() => ondialog?.('settings')}>Settings…</button>
+      <button disabled={busy || !tbw.config} title="The payout address's recovery phrase" onclick={() => ondialog?.('phrase')}>Recovery phrase…</button>
+      <button disabled={busy} title="root-tbw check: config, API, terms and secret; changes nothing" onclick={() => run('check')}>Check</button>
+      <button disabled={busy || tbw.active !== 'active'} title="Check the ended intervals now (skips the delay)" onclick={() => run('settle-now')}>Settle now</button>
+      <button disabled={busy} onclick={() => run('logs')}>Log</button>
+      {#each svcBtns as a}<button class:danger={a === 'stop'} disabled={busy || !tbw.service} onclick={() => run(a)}>{a[0].toUpperCase() + a.slice(1)}</button>{/each}
+    </div>
   {/if}
 </Card>
 
@@ -155,4 +196,7 @@
   .mini .r { text-align: right; }
   .k { font-size: 11px; padding: 1px 7px; }
   .foot { margin: 6px 0 0; }
+  .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .btns button { font-size: 12px; padding: 4px 10px; }
 </style>

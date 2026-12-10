@@ -151,6 +151,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/iceroot", get(ice_overview))
         .route("/api/iceroot/tools", post(ice_tools))
         .route("/api/iceroot/job", post(ice_job))
+        .route("/api/iceroot/tbw/settings", post(ice_tbw_settings))
+        .route("/api/iceroot/tbw/phrase", post(ice_tbw_phrase))
         .route("/api/iceroot/cancel", post(ice_cancel))
         .route("/api/iceroot/dismiss", post(ice_dismiss))
         .route("/api/iceroot/logs", get(ice_logs))
@@ -1626,6 +1628,26 @@ struct IceJobBody {
 
 async fn ice_job(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceJobBody>) -> ApiResult<Json<serde_json::Value>> {
     done(&app, Request::IceJob { session: s.token, user: b.user, network: b.network, args: b.args, passphrase: b.passphrase, pass_kind: b.pass_kind }).await
+}
+
+#[derive(Deserialize)]
+struct IceTbwSettingsBody {
+    user: String,
+    settings: proto::IceTbwSettings,
+}
+
+async fn ice_tbw_settings(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceTbwSettingsBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::IceTbwSettings { session: s.token, user: b.user, settings: b.settings }).await
+}
+
+#[derive(Deserialize)]
+struct IceTbwPhraseBody {
+    user: String,
+    phrase: proto::Secret,
+}
+
+async fn ice_tbw_phrase(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<IceTbwPhraseBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::IceTbwPhrase { session: s.token, user: b.user, phrase: b.phrase }).await
 }
 
 #[derive(Deserialize)]

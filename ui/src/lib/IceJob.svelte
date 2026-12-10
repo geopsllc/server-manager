@@ -60,6 +60,11 @@
   /** The command line the job runs, as the account would type it. */
   function cmdline(args: string[]): string {
     const rc = (a: string[]) => `~/root-control/root-control --network ${network} ${a.join(' ')}`.trim();
+    if (args[0] === 'tbw-install') {
+      const env = [`TBW_VALIDATOR=${args[1]}`, args[2] !== '-' ? `TBW_API=${args[2]}` : '', args[3] !== '-' ? `TBW_KEEP=${args[3]}` : ''].filter(Boolean).join(' ');
+      return `curl -fsSL https://raw.githubusercontent.com/geopsllc/root-tbw/main/install.sh | ${env} bash -s -- --rootless -y`;
+    }
+    if (args[0] === 'tbw') return args[1] === 'apply' ? 'root-tbw check && root-tbw reload' : args[1] === 'logs' ? 'root-tbw logs -n 200' : `root-tbw ${args[1]}`;
     if (args[0] !== 'tool-install') return rc(args);
     const clone = 'git clone https://github.com/geopsllc/root-control ~/root-control && ~/root-control/root-control alias';
     return args.length > 1 ? `${clone} && ${rc(args.slice(1))}` : clone;

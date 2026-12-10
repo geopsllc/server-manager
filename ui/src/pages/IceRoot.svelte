@@ -10,11 +10,12 @@
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
   import IceTbwCards from '../lib/IceTbw.svelte';
+  import IceTbwDialog from '../lib/IceTbwDialog.svelte';
   import JobChip from '../lib/JobChip.svelte';
   import JobPopup from '../lib/JobPopup.svelte';
   import { JobView } from '../lib/jobview.svelte';
   import { bytes, duration } from '../lib/format';
-  import type { IceJob, IceNode, IceOverview, IceVersion, Me } from '../lib/types';
+  import type { IceJob, IceNode, IceOverview, IceTbw, IceTbwSettings, IceVersion, Me } from '../lib/types';
 
   let { me }: { me: Me } = $props();
   let admin = $derived(me.role === 'admin');
@@ -25,6 +26,7 @@
   let nowS = $state(Math.floor(Date.now() / 1000));
   let dlg = $state<{ kind: IceKind; node: IceTarget | null; service?: 'start' | 'stop' | 'restart' } | null>(null);
   let logsFor = $state<{ user: string; network: string } | null>(null);
+  let tbwDlg = $state<{ kind: 'install' | 'settings' | 'phrase'; user: string; network: string; validator?: string; settings?: IceTbwSettings | null } | null>(null);
   /** The job pop-up: whose job, and whether its start is still on the way (then an older
    * finished job of that node isn't shown in its place). */
   let jobFor = $state<{ user: string; network: string; pending: boolean } | null>(null);
@@ -67,6 +69,9 @@
   /** Jobs for an account and network with no node yet (an install). */
   let looseJobs = $derived(ov ? ov.jobs.filter((j) => !ov!.nodes.some((n) => key(n) === key(j))) : []);
   const tbwOf = (n: IceNode) => (ov?.tbw ?? []).filter((t) => t.user === n.user && (!t.status || t.status.validator.network === n.network));
+  /** The network a root-tbw's jobs run under (its own, else the first). */
+  const tbwNet = (t: IceTbw) => t.status?.validator.network || ov?.networks[0] || 'testnet';
+  const tbwBusy = (t: IceTbw) => !!ov?.jobs.some((j) => j.user === t.user && j.running);
   /** root-tbw on an account with no node here (a separate payout host). */
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
   const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood });
@@ -83,10 +88,11 @@
   }
 
   /** Commands with nothing to ask: straight to a job. */
-  async function quick(n: IceNode, args: string[]) {
-    jobFor = { user: n.user, network: n.network, pending: true };
+  const quick = (n: IceNode, args: string[]) => runJob(n.user, n.network, args);
+  async function runJob(user: string, network: string, args: string[]) {
+    jobFor = { user, network, pending: true };
     try {
-      await post('/iceroot/job', { user: n.user, network: n.network, args });
+      await post('/iceroot/job', { user, network, args });
     } catch (e) {
       jobFor = null;
       flash('bad', e instanceof ApiError ? e.message : String(e));
@@ -369,7 +375,16 @@
             {/if}
           </Card>
 
-          {#each tbwOf(n) as t (t.user)}<IceTbwCards tbw={t} now={nowS} />{/each}
+          {#each tbwOf(n) as t (t.user)}
+            <IceTbwCards tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
+          {:else}
+            {#if admin && (n.validator || n.address) && !(ov?.tbw ?? []).some((t) => t.user === n.user)}
+              <Card title="Reward sharing" icon="users" span={6}>
+                <p class="muted small">root-tbw isn't installed for {n.user}. It pays voters what the network measures as owed for each interval of the validator's declared terms. It installs from GitHub, rootless, and starts in shadow mode: nothing is sent until you switch payouts on.</p>
+                <div class="btns2 tbwi"><button disabled={!!jobOf(n)?.running} onclick={() => (tbwDlg = { kind: 'install', user: n.user, network: n.network, validator: n.validator?.name ?? '' })}>Install root-tbw…</button></div>
+              </Card>
+            {/if}
+          {/each}
 
           <Card title="Manage" icon="services" span={12}>
             {#snippet extra()}
@@ -436,11 +451,28 @@
     {#each looseTbw as t (t.user)}
       <section class="node">
         <div class="node-head"><h2><Icon name="users" size={17} /> {t.user} <span class="faint">· reward sharing</span></h2></div>
-        <div class="grid"><IceTbwCards tbw={t} now={nowS} /></div>
+        <div class="grid"><IceTbwCards tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, tbwNet(t), ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: tbwNet(t), settings: t.config })} /></div>
       </section>
     {/each}
   {/if}
 </div>
+
+{#if tbwDlg}
+  {@const d = tbwDlg}
+  <IceTbwDialog
+    kind={d.kind}
+    user={d.user}
+    network={d.network}
+    validator={d.validator}
+    settings={d.settings}
+    onclose={() => (tbwDlg = null)}
+    onstarted={() => started(d.user, d.network)}
+    onsaved={(text) => {
+      flash('ok', text);
+      load();
+    }}
+  />
+{/if}
 
 {#if dlg && ov}
   <IceAction kind={dlg.kind} node={dlg.node} service={dlg.service} accounts={ov.accounts} toolUsers={ov.tool_users ?? []} networks={ov.networks} onclose={() => (dlg = null)} onstarted={started} />
@@ -502,6 +534,7 @@
   @media (max-width: 1100px) { .groups { grid-template-columns: 1fr; } }
   .group h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
   .btns2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .tbwi { margin-top: 12px; max-width: 260px; grid-template-columns: 1fr; }
   .btns2 > button { width: 100%; white-space: normal; line-height: 1.25; }
   .btns2 > button:last-child:nth-child(odd) { grid-column: span 2; }
   .unit { font-size: 13px; font-weight: 500; color: var(--muted); }
