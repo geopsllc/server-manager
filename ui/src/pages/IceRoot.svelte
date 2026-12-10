@@ -237,8 +237,7 @@
         <div class="node-head">
           <h2><Icon name="snow" size={17} /> {n.user} <span class="faint">· {n.network}</span></h2>
           <span class="pill {h.cls}">{h.text}</span>
-          {#if n.version}<span class="faint mono small">{n.version}</span>{/if}
-          {#if n.tool}<span class="faint small">root-control <span class="mono">{n.tool}</span></span>{:else}<span class="pill bad">root-control not installed</span>{/if}
+          {#if !n.tool}<span class="pill bad">root-control not installed</span>{/if}
           {#if !n.binary}<span class="pill bad">heartwood not installed</span>{/if}
           {#if !n.linger}<span class="pill warn" title="Without lingering, the account's services stop when it logs out">no linger</span>{/if}
           {#if jobOf(n)}{@render jobBtn(jobOf(n)!)}{/if}
@@ -382,6 +381,9 @@
                   <span class="pill {verCls(u.tool)}" title={at}>root-control {verText(u.tool)}</span>
                   <span class="pill {verCls(u.heartwood)}" title={at}>Heartwood {verText(u.heartwood)}</span>
                 {/if}
+              {:else}
+                {#if n.tool}<span class="pill" title="Checking for updates…">root-control {n.tool}</span>{/if}
+                {#if n.version}<span class="pill" title={n.tool ? 'Checking for updates…' : ''}>Heartwood {n.version}</span>{/if}
               {/if}
             {/snippet}
             <div class="groups">
