@@ -245,6 +245,11 @@ pub enum Request {
     AptAutoremove { session: SessionToken },
     /// Reboot the server (a few seconds after replying).
     Reboot { session: SessionToken },
+    /// Server Manager's own version, and for a GitHub release install the newest
+    /// release on its channel (`check`: ask GitHub now instead of using the last answer).
+    SelfUpdate { session: SessionToken, check: bool },
+    /// Install that release (a GitHub release install only), in the background.
+    SelfUpdateInstall { session: SessionToken, tag: String },
     /// Local users and groups, with Samba accounts.
     Users { session: SessionToken },
     CreateUser { session: SessionToken, user: NewUser },
@@ -406,6 +411,7 @@ pub enum Response {
     Images { images: Vec<DockerImage> },
     DockerVolumes { volumes: Vec<DockerVolume> },
     Software(SoftwareOverview),
+    SelfUpdate(SelfUpdate),
     Users(UsersOverview),
     Vms(VmOverview),
     VmImages { images: Vec<VmImage>, error: Option<String> },
@@ -1079,6 +1085,32 @@ pub struct InstallStatus {
     pub ok: Option<bool>,
     /// Last lines of output.
     pub log: Vec<String>,
+}
+
+// ---------------- Server Manager's own updates ----------------
+
+/// Server Manager itself: the running version and, for an install from a GitHub
+/// release, the newest release on its channel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SelfUpdate {
+    /// The running version (Cargo.toml).
+    pub version: String,
+    /// The release tag it was built as ("" = a source build: no update checks).
+    pub release: String,
+    /// "main" (vX.Y.Z releases) or "nodes" (nodes-vX.Y.Z-N pre-releases).
+    pub channel: String,
+    /// The newest release on the channel with a build for this machine ("" = unknown).
+    pub latest: String,
+    pub latest_url: String,
+    /// Unix seconds it was published.
+    pub published: i64,
+    /// `latest` is newer than the running release.
+    pub available: bool,
+    /// Unix seconds of the last answer from GitHub (0 = none yet).
+    pub checked: i64,
+    pub error: String,
+    /// The install job, while it runs or after it ran.
+    pub job: Option<SoftwareJob>,
 }
 
 // ---------------- Software (apt) ----------------

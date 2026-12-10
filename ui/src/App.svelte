@@ -293,7 +293,7 @@
     </aside>
     <main>
       {#if route === 'dashboard'}
-        <Dashboard {info} />
+        <Dashboard {info} admin={me.role === 'admin'} />
       {:else if route === 'storage'}
         <Storage {me} />
       {:else if route === 'disks'}

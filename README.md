@@ -12,7 +12,7 @@ On the Ubuntu server (x86_64 or arm64):
 curl -fsSL https://raw.githubusercontent.com/geopsllc/server-manager/main/tools/get.sh | sudo bash
 ```
 
-Then open `https://<server-ip>:9443` and sign in with a sudoer account. Run the same command again to update. Options go after `sudo bash -s --`:
+Then open `https://<server-ip>:9443` and sign in with a sudoer account. To update, run the same command again, or click the pill that appears in the Overview header when a newer release is out (an install from a release checks GitHub every few hours; a source build doesn't). Options go after `sudo bash -s --`:
 
 | Option | What |
 |---|---|

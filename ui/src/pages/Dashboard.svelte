@@ -5,6 +5,7 @@
   import Chart from '../lib/Chart.svelte';
   import Gauge from '../lib/Gauge.svelte';
   import RaidArray from '../lib/RaidArray.svelte';
+  import SelfUpdatePill from '../lib/SelfUpdate.svelte';
   import DiskTile from '../lib/DiskTile.svelte';
   import Icon from '../lib/Icon.svelte';
   import { ICON, KIND, kindOf, programs } from '../lib/programs';
@@ -12,7 +13,7 @@
   import { lastMs, live } from '../lib/live.svelte';
   import type { Container, Disk, DockerOverview, PodmanOverview, MdArray, SoftwareOverview, ProcOverview, SystemInfo, Unit, VmOverview, WgOverview, WgPeer } from '../lib/types';
 
-  let { info }: { info: SystemInfo | null } = $props();
+  let { info, admin = false }: { info: SystemInfo | null; admin?: boolean } = $props();
 
   let arrays = $state<MdArray[] | null>(null);
   let units = $state<Unit[] | null>(null);
@@ -168,6 +169,7 @@
         {#each alerts as a}<a class="pill {a.cls}" href={a.href} title={a.title}>{a.text}</a>{/each}
       {/if}
       {#each updates as u}<a class="pill {u.cls}" href={u.href} title={u.title}>{u.text}</a>{/each}
+      <SelfUpdatePill {admin} />
     </div>
   </div>
 

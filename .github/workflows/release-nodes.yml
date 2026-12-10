@@ -51,6 +51,10 @@ jobs:
         run: cargo test --locked
 
       - name: Build binaries
+        # The tag marks a release build: it checks GitHub for newer nodes-v builds and
+        # can install them from the Overview page.
+        env:
+          SM_RELEASE: ${{ github.ref_name }}
         run: cargo build --release --locked -p server-manager-agent -p server-manager-web
 
       - name: Package
