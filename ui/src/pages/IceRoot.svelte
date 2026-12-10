@@ -378,7 +378,7 @@
           {#each tbwOf(n) as t (t.user)}
             <IceTbwCards tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
           {:else}
-            {#if admin && (n.validator || n.address) && !(ov?.tbw ?? []).some((t) => t.user === n.user)}
+            {#if admin && !(ov?.tbw ?? []).some((t) => t.user === n.user)}
               <Card title="Reward sharing" icon="users" span={6}>
                 <p class="muted small">root-tbw isn't installed for {n.user}. It pays voters what the network measures as owed for each interval of the validator's declared terms. It installs from GitHub, rootless, and starts in shadow mode: nothing is sent until you switch payouts on.</p>
                 <div class="btns2 tbwi"><button disabled={!!jobOf(n)?.running} onclick={() => (tbwDlg = { kind: 'install', user: n.user, network: n.network, validator: n.validator?.name ?? '' })}>Install root-tbw…</button></div>
