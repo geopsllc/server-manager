@@ -839,3 +839,18 @@ export interface WgClientConfig {
   config: string;
   qr_svg: string;
 }
+
+/** Server Manager itself: running version and, for a GitHub release install, the newest release. */
+export interface SelfUpdate {
+  version: string;
+  /** The release tag it was built as ("" = a source build). */
+  release: string;
+  channel: string;
+  latest: string;
+  latest_url: string;
+  published: number;
+  available: boolean;
+  checked: number;
+  error: string;
+  job: SoftwareJob | null;
+}

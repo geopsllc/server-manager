@@ -73,6 +73,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/groups/{name}/delete", post(group_delete))
         .route("/api/groups/{name}/members", post(group_members))
         .route("/api/software", get(software))
+        .route("/api/self-update", get(self_update))
+        .route("/api/self-update/install", post(self_update_install))
         .route("/api/software/apt/refresh", post(apt_refresh))
         .route("/api/software/apt/upgrade", post(apt_upgrade))
         .route("/api/software/apt/autoremove", post(apt_autoremove))
@@ -748,6 +750,28 @@ async fn software(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<J
         AgentResp::Software(o) => Ok(Json(json!(o))),
         _ => Err(unexpected()),
     }
+}
+
+#[derive(Deserialize)]
+struct SelfUpdateQuery {
+    #[serde(default)]
+    check: bool,
+}
+
+async fn self_update(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<SelfUpdateQuery>) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::SelfUpdate { session: s.token, check: q.check }).await? {
+        AgentResp::SelfUpdate(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TagBody {
+    tag: String,
+}
+
+async fn self_update_install(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<TagBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::SelfUpdateInstall { session: s.token, tag: b.tag }).await
 }
 
 async fn apt_refresh(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

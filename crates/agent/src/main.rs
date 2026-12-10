@@ -33,6 +33,7 @@ mod pam;
 mod sessions;
 mod shares;
 mod smbconf;
+mod selfupdate;
 mod software;
 mod systemd;
 mod users;
@@ -84,6 +85,7 @@ pub struct Agent {
     podman: &'static podman::Podman,
     /// apt state and the background job; 'static for the same reason.
     software: &'static software::State,
+    selfupdate: &'static selfupdate::State,
     users: users::State,
     incus: &'static incus::State,
     procs: procs::State,
@@ -157,6 +159,7 @@ async fn main() -> Result<()> {
         docker: Box::leak(Box::new(if args.mock { docker::Engine::Mock(std::sync::Mutex::new(mock_docker::Fake::new())) } else { docker::Engine::Real(docker::SOCKET.into()) })),
         docker_state: Box::leak(Box::default()),
         software: Box::leak(Box::new(software::State::new(args.mock, state_dir))),
+        selfupdate: Box::leak(Box::new(selfupdate::State::new(args.mock))),
         users: users::State::new(args.mock),
         incus: Box::leak(Box::new(incus::State::new(args.mock, state_dir))),
         procs: procs::State::new(args.mock),
@@ -1354,6 +1357,19 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         Request::Software { session } => {
             require!(agent, &session, Need::Viewer);
             Ok(Response::Software(software::overview(agent.software).await))
+        }
+        Request::SelfUpdate { session, check } => {
+            if check {
+                require!(agent, &session, Need::Admin);
+            } else {
+                require!(agent, &session, Need::Viewer);
+            }
+            Ok(Response::SelfUpdate(selfupdate::status(agent.selfupdate, agent.software, check).await))
+        }
+        Request::SelfUpdateInstall { session, tag } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, %tag, "self update");
+            Ok(done(selfupdate::install(agent.selfupdate, agent.software, &tag).await))
         }
         Request::AptRefresh { session } => {
             let s = require!(agent, &session, Need::Admin);
