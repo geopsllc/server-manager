@@ -1039,3 +1039,112 @@ export interface SelfUpdate {
   error: string;
   job: SoftwareJob | null;
 }
+
+// ---------- Mainsail (core-control, ark-tbw) ----------
+
+export interface MsOverview {
+  accounts: string[];
+  nodes: MsNode[];
+  jobs: IceJob[];
+  tbw: MsTbw[];
+  job: SoftwareJob | null;
+}
+
+export interface MsNode {
+  user: string;
+  network: string;
+  chain_id: number;
+  tool: boolean;
+  tool_version: string;
+  tool_branch: string;
+  pm2: boolean;
+  process: { status: string; pid: number; since: number; restarts: number; memory: number; cpu: number; version: string } | null;
+  height: number | null;
+  height_error: string;
+  net_height: number | null;
+  p2p_port: number;
+  peers_in: number;
+  peers_out: number;
+  secret: boolean;
+  data_size: number | null;
+  disk_free: number;
+  disk_total: number;
+  validator_name: string;
+  validator_source: string;
+  validator: MsValidator | null;
+  validator_error: string;
+  updates: { tool: IceVersion; core: IceVersion; at: number; error: string } | null;
+  checks: { level: string; text: string }[];
+}
+
+export interface MsValidator {
+  name: string;
+  address: string;
+  public_key: string;
+  rank: number | null;
+  resigned: boolean;
+  votes: string;
+  balance: string;
+  forged: string;
+  voters: number;
+  produced: number;
+  last_block: number | null;
+  last_block_at: number | null;
+  active: number;
+}
+
+export interface MsTbw {
+  user: string;
+  service: string;
+  active: string;
+  since: number;
+  restarts: number;
+  error: string;
+  read_at: number;
+  status: ArkTbwStatus | null;
+  version: string;
+  latest: string;
+  latest_tag: string;
+  update: boolean;
+  update_at: number;
+  update_error: string;
+  config: ArkTbwSettings | null;
+}
+
+export interface ArkTbwSettings {
+  api: string;
+  name: string;
+  enabled: boolean;
+  memo: string;
+  keep_address: string;
+  every_blocks: number;
+  min_amount: string;
+  max_fee: string;
+  share: string;
+  passphrase: boolean;
+}
+
+export interface ArkTbwStatus {
+  version: string;
+  chain: string;
+  symbol: string;
+  decimals: number;
+  validator: { name: string; address: string; network: string; chain_id: number };
+  live: boolean;
+  running: boolean;
+  indexed: { height: number | null; at: number | null };
+  terms: { share_bp: number; keep_bp: number; keep_address: string | null; share_fees: boolean; every_blocks: number | null; at: string[]; min_amount: string } | null;
+  pending_terms: { share_bp: number; from_height: number }[];
+  next_payout: { own_blocks: number; blocks_left: number | null; at: number | null } | null;
+  last_payout: { height: number; at: number } | null;
+  last_check: { at: number; changes: number } | null;
+  settling: number;
+  in_flight: number;
+  voters: number;
+  blocked: number;
+  unpaid: { voters: string; keep: string } | null;
+  blocks: { count: number; since_height: number | null; recent: { height: number; at: number; reward: string; fee: string; share_bp: number; voters: number; payout: string; kept: string }[] };
+  periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; paid: string; voters: number }[];
+  paid: { count: number; total: string; fees: string; failed: number; pending: number };
+  payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; fees: string }[];
+}

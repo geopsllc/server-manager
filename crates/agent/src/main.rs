@@ -14,6 +14,7 @@ mod fail2ban;
 mod files;
 mod fstab;
 mod iceroot;
+mod mainsail;
 mod incus;
 mod journal;
 mod mdstat;
@@ -21,6 +22,7 @@ mod mock;
 mod mock_docker;
 mod mock_files;
 mod mock_iceroot;
+mod mock_mainsail;
 mod mock_incus;
 mod mock_procs;
 mod mounts;
@@ -92,6 +94,7 @@ pub struct Agent {
     incus: &'static incus::State,
     procs: procs::State,
     iceroot: &'static iceroot::State,
+    mainsail: &'static mainsail::State,
     files: &'static files::State,
     security: security::State,
     fail2ban: &'static fail2ban::State,
@@ -167,6 +170,7 @@ async fn main() -> Result<()> {
         incus: Box::leak(Box::new(incus::State::new(args.mock, state_dir))),
         procs: procs::State::new(args.mock),
         iceroot: Box::leak(Box::new(iceroot::State::new(args.mock, state_dir))),
+        mainsail: Box::leak(Box::new(mainsail::State::new(args.mock, state_dir))),
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
         security: security::State::new(),
         fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
@@ -1647,6 +1651,43 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
                 Ok((lines, cursor)) => Response::IceLogs { lines, cursor },
                 Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
             })
+        }
+        Request::MsOverview { session } => {
+            require!(agent, &session, Need::Admin);
+            Ok(Response::MsOverview(mainsail::overview(agent.mainsail, agent.software).await))
+        }
+        Request::MsJob { session, user, args } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, cmd = %args.join(" "), "mainsail job");
+            Ok(done(mainsail::start_job(agent.mainsail, agent.software, &user, args).await))
+        }
+        Request::MsSecret { session, user, phrase } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "mainsail validator mnemonic");
+            Ok(done(mainsail::set_secret(agent.mainsail, &user, &phrase.0).await))
+        }
+        Request::MsValidatorName { session, user, name } => {
+            require!(agent, &session, Need::Admin);
+            Ok(done(mainsail::set_name(agent.mainsail, &user, &name)))
+        }
+        Request::MsTbwSettings { session, user, settings } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, live = settings.enabled, "ark-tbw settings");
+            Ok(done(mainsail::set_settings(agent.mainsail, &user, &settings).await))
+        }
+        Request::MsTbwPhrase { session, user, phrase } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "ark-tbw passphrase");
+            Ok(done(mainsail::set_phrase(agent.mainsail, &user, &phrase.0).await))
+        }
+        Request::MsCancel { session, user } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "mainsail job stopped");
+            Ok(done(mainsail::cancel_job(agent.mainsail, &user).await))
+        }
+        Request::MsDismiss { session, user } => {
+            require!(agent, &session, Need::Admin);
+            Ok(done(mainsail::dismiss_job(agent.mainsail, &user).await))
         }
         Request::Processes { session } => {
             require!(agent, &session, Need::Admin);

@@ -155,14 +155,14 @@ fn accounts() -> Vec<Account> {
 }
 
 /// Regular accounts with a login shell: where a node can live.
-fn candidates() -> Vec<Account> {
+pub(crate) fn candidates() -> Vec<Account> {
     accounts()
         .into_iter()
         .filter(|a| (1000..60000).contains(&a.uid) && !a.shell.ends_with("nologin") && !a.shell.ends_with("false") && a.home.starts_with("/"))
         .collect()
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -208,12 +208,12 @@ fn state_get(text: &str, key: &str) -> String {
     text.lines().rev().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string()
 }
 
-fn runuser() -> &'static str {
+pub(crate) fn runuser() -> &'static str {
     if Path::new("/usr/sbin/runuser").exists() { "/usr/sbin/runuser" } else { "/sbin/runuser" }
 }
 
 /// The account's environment: its own systemd and bus, ~/.local/bin first.
-fn user_env(a: &Account, net: &str) -> Vec<String> {
+pub(crate) fn user_env(a: &Account, net: &str) -> Vec<String> {
     let run = format!("/run/user/{}", a.uid);
     let home = a.home.display().to_string();
     vec![
@@ -230,13 +230,13 @@ fn user_env(a: &Account, net: &str) -> Vec<String> {
 }
 
 /// A program run as the account (never as root), with its environment.
-fn as_user(a: &Account, net: &str, prog: &str, args: &[&str]) -> std::process::Command {
+pub(crate) fn as_user(a: &Account, net: &str, prog: &str, args: &[&str]) -> std::process::Command {
     let mut c = std::process::Command::new(runuser());
     c.args(["-u", &a.name, "--", "/usr/bin/env", "-i"]).args(user_env(a, net)).arg(prog).args(args).current_dir(&a.home).env_clear();
     c
 }
 
-async fn output(c: std::process::Command, timeout: Duration) -> Result<std::process::Output> {
+pub(crate) async fn output(c: std::process::Command, timeout: Duration) -> Result<std::process::Output> {
     let mut c = Command::from(c);
     c.kill_on_drop(true).stdin(std::process::Stdio::null());
     Ok(tokio::time::timeout(timeout, c.output()).await.context("timed out")??)
@@ -559,7 +559,7 @@ async fn units(a: &Account, n: &Net) -> Vec<IceUnit> {
     out
 }
 
-fn uptime_us() -> u64 {
+pub(crate) fn uptime_us() -> u64 {
     std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| (s * 1e6) as u64).unwrap_or(0)
 }
 
@@ -584,7 +584,7 @@ fn usage(st: &State, key: &str, a: &Account, units: &[IceUnit]) -> (f32, u64) {
 }
 
 /// Established P2P connections from other hosts: (inbound, outbound).
-fn peers(port: u16) -> (u32, u32) {
+pub(crate) fn peers(port: u16) -> (u32, u32) {
     let mut seen = HashSet::new();
     let (mut i, mut o) = (0, 0);
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -630,7 +630,7 @@ fn loopback(hex: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn space(p: &Path) -> (u64, u64) {
+pub(crate) fn space(p: &Path) -> (u64, u64) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return (0, 0) };
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -641,11 +641,11 @@ fn space(p: &Path) -> (u64, u64) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn space(_: &Path) -> (u64, u64) {
+pub(crate) fn space(_: &Path) -> (u64, u64) {
     (0, 0)
 }
 
-fn dir_size(p: &Path) -> u64 {
+pub(crate) fn dir_size(p: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     let mut total = 0;
     let mut stack = vec![p.to_path_buf()];
@@ -846,7 +846,7 @@ fn parse_doctor(text: &str, code: i32) -> IceDoctor {
     }
 }
 
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
@@ -960,10 +960,10 @@ pub async fn prepare(a: &Account, network: &str) -> Result<()> {
 
 // ---------- jobs ----------
 
-const TITLE_MARK: &str = "@@title ";
-const EXIT_MARK: &str = "@@exit ";
+pub(crate) const TITLE_MARK: &str = "@@title ";
+pub(crate) const EXIT_MARK: &str = "@@exit ";
 
-fn safe(s: &str) -> String {
+pub(crate) fn safe(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 fn job_unit(user: &str, net: &str) -> String {
@@ -1043,7 +1043,7 @@ pub fn title(args: &[String]) -> String {
     }
 }
 
-async fn unit_running(unit: &str) -> bool {
+pub(crate) async fn unit_running(unit: &str) -> bool {
     let mut c = std::process::Command::new("/usr/bin/systemctl");
     c.args(["is-active", "--quiet", unit]);
     output(c, Duration::from_secs(5)).await.is_ok_and(|o| o.status.success())
@@ -1574,12 +1574,12 @@ const TBW_ACTIONS: &[&str] = &["start", "stop", "restart", "reload", "check", "s
 const TBW_UPD_EVERY: Duration = Duration::from_secs(1800);
 
 #[derive(Clone, Default)]
-struct TbwUpd {
-    version: String,
-    latest: String,
-    update: bool,
-    at: i64,
-    error: String,
+pub(crate) struct TbwUpd {
+    pub version: String,
+    pub latest: String,
+    pub update: bool,
+    pub at: i64,
+    pub error: String,
 }
 
 fn tice_ok(a: &str) -> bool {
@@ -1591,7 +1591,7 @@ fn tbw_name_ok(n: &str) -> bool {
 fn tbw_api_ok(u: &str) -> bool {
     (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= 200 && u.bytes().all(|b| b.is_ascii_alphanumeric() || b".:/-_[]%".contains(&b))
 }
-fn amount_ok(v: &str) -> bool {
+pub(crate) fn amount_ok(v: &str) -> bool {
     let (i, f) = v.split_once('.').unwrap_or((v, "0"));
     (1..=12).contains(&i.len()) && (1..=18).contains(&f.len()) && i.bytes().chain(f.bytes()).all(|b| b.is_ascii_digit())
 }
@@ -1672,7 +1672,7 @@ async fn tbw_status(a: &Account, cfg: &Path, bin: &Path) -> (Option<IceTbwStatus
 }
 
 /// A failed `status --json`, in a line for the page.
-fn tbw_error(stderr: &str) -> String {
+pub(crate) fn tbw_error(stderr: &str) -> String {
     if stderr.contains("--json") && (stderr.contains("unexpected argument") || stderr.contains("unrecognized")) {
         return "This root-tbw is older than 0.1.1, which this page needs. Upgrade it with  root-tbw upgrade".into();
     }
@@ -1683,7 +1683,7 @@ fn tbw_error(stderr: &str) -> String {
 // ---------- root-tbw: settings, recovery phrase, update check ----------
 
 /// A key's value in `[section]` of a TOML file, as written (quotes removed from strings).
-fn toml_get(text: &str, section: &str, key: &str) -> Option<String> {
+pub(crate) fn toml_get(text: &str, section: &str, key: &str) -> Option<String> {
     let mut cur = String::new();
     for l in text.lines() {
         let t = l.trim();
@@ -1724,7 +1724,7 @@ fn toml_get(text: &str, section: &str, key: &str) -> Option<String> {
 /// Set (or with None, comment out) `key` in `[section]`, keeping every other line. A
 /// commented-out `# key = …` in the section is replaced in place; a missing key goes
 /// right after the section header; a missing section goes at the end.
-fn toml_set(text: &str, section: &str, key: &str, value: Option<&str>) -> String {
+pub(crate) fn toml_set(text: &str, section: &str, key: &str, value: Option<&str>) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut cur = String::new();
     let (mut header, mut active, mut commented) = (None, None, None);
@@ -1768,7 +1768,7 @@ fn toml_set(text: &str, section: &str, key: &str, value: Option<&str>) -> String
     s
 }
 
-fn toml_str(v: &str) -> String {
+pub(crate) fn toml_str(v: &str) -> String {
     let mut s = String::from("\"");
     for c in v.chars() {
         match c {
@@ -1782,7 +1782,7 @@ fn toml_str(v: &str) -> String {
 }
 
 /// A file in the account's home, read as root only when it's a plain file (no link).
-fn read_plain(p: &Path) -> Option<String> {
+pub(crate) fn read_plain(p: &Path) -> Option<String> {
     let m = std::fs::symlink_metadata(p).ok()?;
     if !m.file_type().is_file() {
         return None;
@@ -1818,7 +1818,7 @@ fn tbw_settings(cfg: &Path) -> Option<IceTbwSettings> {
 }
 
 /// Write a file as the account (so a link it planted can't redirect a root write), 0600.
-async fn write_as(a: &Account, path: &Path, content: &str) -> Result<()> {
+pub(crate) async fn write_as(a: &Account, path: &Path, content: &str) -> Result<()> {
     use tokio::io::AsyncWriteExt;
     let p = path.display().to_string();
     let mut c = as_user(a, "", "/bin/sh", &["-c", r#"umask 077 && cat > "$1.sm-new" && chmod 600 "$1.sm-new" && mv -f "$1.sm-new" "$1""#, "write", &p]);
@@ -1941,7 +1941,7 @@ async fn tbw_update(st: &'static State, a: &Account, bin: &Path) -> TbwUpd {
 
 /// `root-tbw upgrade --check`: "installed  0.1.1", "latest     0.1.2 (v0.1.2)", then
 /// "an upgrade is available…" or "up to date".
-fn parse_tbw_check(text: &str) -> TbwUpd {
+pub(crate) fn parse_tbw_check(text: &str) -> TbwUpd {
     let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
     TbwUpd { version: field("installed"), latest: field("latest"), update: text.contains("an upgrade is available"), ..Default::default() }
 }

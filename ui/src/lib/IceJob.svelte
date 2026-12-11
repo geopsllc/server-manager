@@ -13,7 +13,23 @@
     now,
     onclose,
     onchange,
-  }: { job: IceJob | undefined; user: string; network: string; now: number; onclose: () => void; onchange: (msg?: { cls: string; text: string }) => void } = $props();
+    base = '/iceroot',
+    command,
+    label,
+  }: {
+    job: IceJob | undefined;
+    user: string;
+    network: string;
+    now: number;
+    onclose: () => void;
+    onchange: (msg?: { cls: string; text: string }) => void;
+    /** The API the job's stop and dismiss go to. */
+    base?: string;
+    /** The command line shown for the job's arguments (default: root-control's). */
+    command?: (args: string[]) => string;
+    /** Shown after the user in the title (default: the network). */
+    label?: string;
+  } = $props();
 
   let busy = $state(false);
   let logEl = $state<HTMLElement>();
@@ -36,7 +52,7 @@
     if (!job || !confirm(`Stop "${job.title}"? The tool stops where it is; run it again to finish.`)) return;
     busy = true;
     try {
-      await post('/iceroot/cancel', { user, network });
+      await post(`${base}/cancel`, { user, network });
       onchange();
     } catch (e) {
       onchange({ cls: 'bad', text: e instanceof ApiError ? e.message : String(e) });
@@ -48,7 +64,7 @@
   async function close() {
     if (job && !job.running) {
       try {
-        await post('/iceroot/dismiss', { user, network });
+        await post(`${base}/dismiss`, { user, network });
       } catch {
         /* it stays listed; nothing to tell */
       }
@@ -59,6 +75,7 @@
 
   /** The command line the job runs, as the account would type it. */
   function cmdline(args: string[]): string {
+    if (command) return command(args);
     const rc = (a: string[]) => `~/root-control/root-control --network ${network} ${a.join(' ')}`.trim();
     if (args[0] === 'tbw-install') {
       const env = [`TBW_VALIDATOR=${args[1]}`, args[2] !== '-' ? `TBW_API=${args[2]}` : '', args[3] !== '-' ? `TBW_KEEP=${args[3]}` : ''].filter(Boolean).join(' ');
@@ -77,7 +94,7 @@
 <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && close()}>
   <div class="panel">
     <div class="head">
-      <div class="title"><Icon name="updates" size={16} /> {job?.title ?? 'Starting…'} <span class="faint">· {user} · {network}</span></div>
+      <div class="title"><Icon name="updates" size={16} /> {job?.title ?? 'Starting…'} <span class="faint">· {user} · {label ?? network}</span></div>
       <span class="pill {pill}">{phase}</span>
       {#if elapsed}<span class="faint small">{job?.running ? elapsed : `${elapsed} ago`}</span>{/if}
       {#if job?.running}<button class="ghost sm" disabled={busy} onclick={cancel}>Stop</button>{/if}

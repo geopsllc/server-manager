@@ -156,6 +156,14 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/iceroot/cancel", post(ice_cancel))
         .route("/api/iceroot/dismiss", post(ice_dismiss))
         .route("/api/iceroot/logs", get(ice_logs))
+        .route("/api/mainsail", get(ms_overview))
+        .route("/api/mainsail/job", post(ms_job))
+        .route("/api/mainsail/secret", post(ms_secret))
+        .route("/api/mainsail/validator", post(ms_validator))
+        .route("/api/mainsail/tbw/settings", post(ms_tbw_settings))
+        .route("/api/mainsail/tbw/phrase", post(ms_tbw_phrase))
+        .route("/api/mainsail/cancel", post(ms_cancel))
+        .route("/api/mainsail/dismiss", post(ms_dismiss))
         .route("/api/processes/{pid}", get(process_detail))
         .route("/api/processes/{pid}/signal", post(process_signal))
         .route("/api/processes/unit/signal", post(unit_signal))
@@ -1606,6 +1614,70 @@ async fn ice_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResu
         AgentResp::IceOverview(o) => Ok(Json(json!(o))),
         _ => Err(unexpected()),
     }
+}
+
+async fn ms_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::MsOverview { session: s.token }).await? {
+        AgentResp::MsOverview(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MsJobBody {
+    user: String,
+    args: Vec<String>,
+}
+
+async fn ms_job(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsJobBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsJob { session: s.token, user: b.user, args: b.args }).await
+}
+
+#[derive(Deserialize)]
+struct MsPhraseBody {
+    user: String,
+    phrase: proto::Secret,
+}
+
+async fn ms_secret(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsPhraseBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsSecret { session: s.token, user: b.user, phrase: b.phrase }).await
+}
+
+async fn ms_tbw_phrase(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsPhraseBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsTbwPhrase { session: s.token, user: b.user, phrase: b.phrase }).await
+}
+
+#[derive(Deserialize)]
+struct MsNameBody {
+    user: String,
+    name: String,
+}
+
+async fn ms_validator(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsNameBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsValidatorName { session: s.token, user: b.user, name: b.name }).await
+}
+
+#[derive(Deserialize)]
+struct MsTbwSettingsBody {
+    user: String,
+    settings: proto::ArkTbwSettings,
+}
+
+async fn ms_tbw_settings(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsTbwSettingsBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsTbwSettings { session: s.token, user: b.user, settings: b.settings }).await
+}
+
+#[derive(Deserialize)]
+struct MsUserBody {
+    user: String,
+}
+
+async fn ms_cancel(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsUserBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsCancel { session: s.token, user: b.user }).await
+}
+
+async fn ms_dismiss(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsUserBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::MsDismiss { session: s.token, user: b.user }).await
 }
 
 async fn ice_tools(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

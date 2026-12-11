@@ -57,9 +57,10 @@
     { id: 'wireguard', label: 'WireGuard', icon: 'vpn' },
     { id: 'vms', label: 'VMs', icon: 'vm' },
     { id: 'iceroot', label: 'IceRoot', icon: 'snow' },
+    { id: 'mainsail', label: 'Mainsail', icon: 'sail' },
   ];
   /** Pages that start out of the menu until an admin shows them (Edit menu). */
-  const DEFAULT_HIDDEN = ['iceroot'];
+  const DEFAULT_HIDDEN = ['iceroot', 'mainsail'];
   let current = $derived(nav.find((n) => n.id === route) ?? nav[0]);
 
   // Sidebar layout, remembered in this browser.
@@ -324,6 +325,8 @@
         <Files {me} />
       {:else if route === 'iceroot'}
         {#await import('./pages/IceRoot.svelte') then m}<m.default {me} />{/await}
+      {:else if route === 'mainsail'}
+        {#await import('./pages/Mainsail.svelte') then m}<m.default {me} />{/await}
       {:else if route === 'terminal'}
         <!-- kept mounted below, so shells survive switching pages -->
       {:else}

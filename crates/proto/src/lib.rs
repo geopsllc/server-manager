@@ -330,6 +330,20 @@ pub enum Request {
     },
     /// Install the tools the node tool needs (curl, jq, gnupg) as a software job.
     IceInstallTools { session: SessionToken },
+    /// Mainsail nodes (core-control) and ark-tbw on this server.
+    MsOverview { session: SessionToken },
+    /// Run a core-control or ark-tbw command for an account, as a job.
+    MsJob { session: SessionToken, user: String, args: Vec<String> },
+    /// Set the validator's BIP39 mnemonic (`ccontrol secret set -`); it restarts Mainsail.
+    MsSecret { session: SessionToken, user: String, phrase: Secret },
+    /// The validator name this page shows for an account when ark-tbw doesn't say ("" = none).
+    MsValidatorName { session: SessionToken, user: String, name: String },
+    /// Save ark-tbw's settings, then check and reload it.
+    MsTbwSettings { session: SessionToken, user: String, settings: ArkTbwSettings },
+    /// Write the validator wallet's passphrase into ark-tbw's secret file.
+    MsTbwPhrase { session: SessionToken, user: String, phrase: Secret },
+    MsCancel { session: SessionToken, user: String },
+    MsDismiss { session: SessionToken, user: String },
     /// Command line, open files, sockets and more for one process.
     /// `with`: the other processes of the same program, whose sockets are listed too.
     ProcessDetail {
@@ -425,6 +439,7 @@ pub enum Response {
     VmImages { images: Vec<VmImage>, error: Option<String> },
     Processes(ProcOverview),
     IceOverview(IceOverview),
+    MsOverview(MsOverview),
     IceLogs { lines: Vec<IceLogLine>, cursor: String },
     ProcessDetail(ProcDetail),
     FsPlaces { places: Vec<FsPlace> },
@@ -2211,6 +2226,278 @@ pub struct IceUpdates {
     pub heartwood: IceVersion,
     /// Why there's no report (the check failed).
     pub error: String,
+}
+
+// ---------- Mainsail (core-control, ark-tbw) ----------
+
+/// Mainsail nodes run by core-control under regular accounts, and ark-tbw.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsOverview {
+    /// Regular accounts with a login shell.
+    pub accounts: Vec<String>,
+    pub nodes: Vec<MsNode>,
+    /// Jobs, running or last finished, one per account (`network` is "mainsail").
+    pub jobs: Vec<IceJob>,
+    pub tbw: Vec<MsTbw>,
+    /// The software job (a system ark-tbw upgrade), if one runs or just ran.
+    pub job: Option<SoftwareJob>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsNode {
+    pub user: String,
+    /// testnet | mainnet, from crypto.json.
+    pub network: String,
+    pub chain_id: u64,
+    /// ~/core-control/ccontrol.sh exists, its version and branch.
+    pub tool: bool,
+    pub tool_version: String,
+    pub tool_branch: String,
+    /// The account's pm2 daemon runs.
+    pub pm2: bool,
+    /// The `mainsail` pm2 process.
+    pub process: Option<MsProcess>,
+    /// The local node's height (JSON-RPC), or why there's none.
+    pub height: Option<u64>,
+    pub height_error: String,
+    /// The network's height (public API).
+    pub net_height: Option<u64>,
+    pub p2p_port: u16,
+    pub peers_in: u32,
+    pub peers_out: u32,
+    /// validators.json holds a mnemonic (never read out).
+    pub secret: bool,
+    pub data_size: Option<u64>,
+    pub disk_free: u64,
+    pub disk_total: u64,
+    /// The validator shown, and where its name comes from: "ark-tbw", "page" or "".
+    pub validator_name: String,
+    pub validator_source: String,
+    pub validator: Option<MsValidator>,
+    pub validator_error: String,
+    pub updates: Option<MsUpdates>,
+    /// Health checks, worst first; empty = not read yet.
+    pub checks: Vec<MsCheck>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsProcess {
+    /// online | stopped | errored | launching ...
+    pub status: String,
+    pub pid: u32,
+    /// Unix seconds it started.
+    pub since: i64,
+    pub restarts: u32,
+    pub memory: u64,
+    pub cpu: f32,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsValidator {
+    pub name: String,
+    pub address: String,
+    pub public_key: String,
+    /// None = not a validator.
+    pub rank: Option<u32>,
+    pub resigned: bool,
+    /// Wei strings.
+    pub votes: String,
+    pub balance: String,
+    pub forged: String,
+    pub voters: u64,
+    pub produced: u64,
+    pub last_block: Option<u64>,
+    /// Unix ms.
+    pub last_block_at: Option<i64>,
+    /// Active validators on the network (rank <= this produces blocks).
+    pub active: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsUpdates {
+    /// core-control: installed = "v5.1 (2942a11)", state current | update.
+    pub tool: IceVersion,
+    pub core: IceVersion,
+    /// Unix seconds of `ccontrol update check`, and why it failed.
+    pub at: i64,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsCheck {
+    /// ok | warn | fail
+    pub level: String,
+    pub text: String,
+}
+
+/// ark-tbw under one account.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsTbw {
+    pub user: String,
+    /// "system" | "user" | "".
+    pub service: String,
+    pub active: String,
+    pub since: i64,
+    pub restarts: u32,
+    pub error: String,
+    pub read_at: i64,
+    pub status: Option<ArkTbwStatus>,
+    pub version: String,
+    pub latest: String,
+    /// The release tag of `latest` (mainsail-v0.1.5).
+    pub latest_tag: String,
+    pub update: bool,
+    pub update_at: i64,
+    pub update_error: String,
+    pub config: Option<ArkTbwSettings>,
+}
+
+/// ark-tbw's settings that the page shows and changes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArkTbwSettings {
+    /// [network] api
+    pub api: String,
+    /// [validator] name
+    pub name: String,
+    /// [payout] enabled: false = shadow mode.
+    pub enabled: bool,
+    pub memo: String,
+    /// [share] keep_address: "" = the keep stays in the validator wallet.
+    pub keep_address: String,
+    /// [payout] every_blocks: own blocks between payouts (0 = only at set times).
+    pub every_blocks: u64,
+    /// Coin amounts as written in the file.
+    pub min_amount: String,
+    pub max_fee: String,
+    /// The voter share in percent ("50", "85.5"): the current one from the schedule.
+    /// A change is made with `ark-tbw share set`, from the next block on.
+    pub share: String,
+    /// The secret file holds a passphrase (never sent to the page). Ignored on save.
+    #[serde(default)]
+    pub passphrase: bool,
+}
+
+/// `ark-tbw status --json` (0.1.5 and later). Amounts are base-unit strings, times unix ms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwStatus {
+    pub version: String,
+    pub chain: String,
+    pub symbol: String,
+    pub decimals: u32,
+    pub validator: IceTbwValidator,
+    pub live: bool,
+    pub running: bool,
+    pub indexed: IceTbwIndexed,
+    pub terms: Option<ArkTbwTerms>,
+    pub pending_terms: Vec<ArkTbwPending>,
+    pub next_payout: Option<ArkTbwNext>,
+    pub last_payout: Option<ArkTbwLast>,
+    pub last_check: Option<IceTbwCheck>,
+    pub settling: i64,
+    pub in_flight: i64,
+    pub voters: i64,
+    pub blocked: i64,
+    pub unpaid: Option<ArkTbwUnpaid>,
+    pub blocks: ArkTbwBlocks,
+    pub periods: Vec<ArkTbwPeriod>,
+    pub paid: IceTbwPaid,
+    pub payouts: Vec<ArkTbwPayout>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwTerms {
+    pub share_bp: u32,
+    pub keep_bp: u32,
+    pub keep_address: Option<String>,
+    pub share_fees: bool,
+    pub every_blocks: Option<u64>,
+    pub at: Vec<String>,
+    pub min_amount: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwPending {
+    pub share_bp: u32,
+    pub from_height: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwNext {
+    pub own_blocks: i64,
+    pub blocks_left: Option<i64>,
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwLast {
+    pub height: i64,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwUnpaid {
+    pub voters: String,
+    pub keep: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwBlocks {
+    pub count: i64,
+    pub since_height: Option<i64>,
+    pub recent: Vec<ArkTbwBlock>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwBlock {
+    pub height: i64,
+    pub at: i64,
+    pub reward: String,
+    pub fee: String,
+    pub share_bp: u32,
+    pub voters: i64,
+    pub payout: String,
+    pub kept: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwPeriod {
+    /// open | pending | done
+    pub status: String,
+    pub from_height: i64,
+    pub to_height: Option<i64>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    pub mode: Option<String>,
+    pub payout_id: Option<i64>,
+    pub blocks: i64,
+    pub expected: String,
+    pub paid: String,
+    pub voters: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArkTbwPayout {
+    pub id: i64,
+    pub at: i64,
+    pub height: i64,
+    pub mode: String,
+    pub status: String,
+    pub reason: String,
+    pub voters: i64,
+    pub total: String,
+    pub to_voters: String,
+    pub fees: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
