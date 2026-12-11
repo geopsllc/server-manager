@@ -163,7 +163,8 @@ pub async fn overview(st: &'static State, sw: &'static software::State) -> MsOve
     if st.mock {
         return crate::mock_mainsail::overview(st, job);
     }
-    let mut o = MsOverview { accounts: candidates().into_iter().map(|a| a.name).collect(), job, jobs: jobs(st).await, tbw: tbw_all(st).await, ..Default::default() };
+    let sw_busy = job.as_ref().is_some_and(|j| j.running);
+    let mut o = MsOverview { accounts: candidates().into_iter().map(|a| a.name).collect(), job, jobs: jobs(st).await, tbw: tbw_all(st, sw_busy).await, ..Default::default() };
     let names = names(st);
     for a in nodes_here() {
         let tbw = o.tbw.iter().find(|t| t.user == a.name);
@@ -995,8 +996,9 @@ async fn tbw_upgrade_system(st: &'static State, sw: &'static software::State, a:
         v(&["systemctl", "try-restart", TBW_UNIT]),
         v(&["rm", "-rf", dir]),
     ];
+    let r = software::start(sw, &format!("Upgrade ark-tbw to {tag}"), cmds).await;
     st.forget(&a.name);
-    software::start(sw, &format!("Upgrade ark-tbw to {tag}"), cmds).await
+    r
 }
 
 pub async fn cancel_job(st: &State, user: &str) -> Result<String> {
@@ -1183,13 +1185,26 @@ fn tbw_upd(st: &State, a: &Account) -> Option<TbwUpd> {
     st.cache.lock().unwrap().get(&format!("{}/tbw-update", a.name)).and_then(|c| serde_json::from_value(c.1.clone()).ok())
 }
 
-async fn tbw_all(st: &'static State) -> Vec<MsTbw> {
+/// `sw_busy`: an ark-tbw upgrade is running as a software job (a system service).
+async fn tbw_all(st: &'static State, sw_busy: bool) -> Vec<MsTbw> {
     let mut out = vec![];
     for a in candidates() {
         let Some((cfg, bin)) = tbw_install(&a) else { continue };
         let mut t = MsTbw { user: a.name.clone(), service: tbw_service(&a).into(), config: tbw_settings(&cfg), ..Default::default() };
+        // Check again once a job has finished, and never while one runs: a check made during
+        // an upgrade sees the old binary and would say "update" for the next half hour.
+        let key = format!("{}/tbw-update", a.name);
+        let busy = sw_busy || unit_running(&job_unit(&a.name)).await;
+        let job_at = std::fs::metadata(job_log(st, &a.name)).and_then(|m| m.modified()).ok();
+        let cached_at = st.cache.lock().unwrap().get(&key).map(|c| c.0);
+        if let (Some(j), Some(at)) = (job_at, cached_at)
+            && !busy
+            && SystemTime::now().duration_since(j).is_ok_and(|d| d < at.elapsed())
+        {
+            st.cache.lock().unwrap().remove(&key);
+        }
         let (a2, b2) = (a.clone(), bin.clone());
-        if let Some(u) = st.bg::<TbwUpd, _>(format!("{}/tbw-update", a.name), UPDATES_EVERY, async move {
+        let upd = if busy { tbw_upd(st, &a) } else { st.bg::<TbwUpd, _>(key, UPDATES_EVERY, async move {
             let c = run_as(&a2, &b2.display().to_string(), &["upgrade", "--check"]);
             match output(c, Duration::from_secs(60)).await {
                 Ok(o) => {
@@ -1204,7 +1219,8 @@ async fn tbw_all(st: &'static State) -> Vec<MsTbw> {
                 }
                 Err(e) => TbwUpd { at: now(), error: format!("{e:#}"), ..Default::default() },
             }
-        }) {
+        }) };
+        if let Some(u) = upd {
             (t.version, t.latest, t.latest_tag, t.update, t.update_at, t.update_error) = (u.version, u.latest, u.latest_tag, u.update, u.at, u.error);
         }
         if !t.service.is_empty() {
