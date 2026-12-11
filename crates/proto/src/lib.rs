@@ -2525,10 +2525,10 @@ pub struct ArkTbwPeriod {
     pub payout_id: Option<i64>,
     pub blocks: i64,
     pub expected: String,
-    /// What of `expected` the voter accounts earned (ark-tbw 0.1.7 on); the rest went to
-    /// the keep (the validator's own vote, a voting keep address, voters set to keep).
+    /// The part of `expected` (and of `paid`, once done) earned by the operator's own voting
+    /// wallets: the validator's, a voting keep address (ark-tbw 0.1.7 / mainsail 0.1.8 on).
     #[serde(default)]
-    pub owed: Option<String>,
+    pub own: Option<String>,
     pub paid: String,
     pub voters: i64,
 }
@@ -2544,7 +2544,10 @@ pub struct ArkTbwPayout {
     pub reason: String,
     pub voters: i64,
     pub total: String,
+    /// Voter shares and own voting wallets' shares (`own`) paid out.
     pub to_voters: String,
+    #[serde(default)]
+    pub own: Option<String>,
     pub fees: String,
 }
 

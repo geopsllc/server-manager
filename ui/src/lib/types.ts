@@ -1161,7 +1161,7 @@ export interface ArkTbwStatus {
   blocked: number;
   unpaid: { voters: string; keep: string } | null;
   blocks: { count: number; since_height: number | null; recent: { height: number; at: number; reward: string; fee: string; share_bp: number; voters: number; payout: string; kept: string }[] };
-  periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; owed?: string | null; paid: string; voters: number }[];
+  periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; own?: string | null; paid: string; voters: number }[];
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
-  payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; fees: string }[];
+  payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; own?: string | null; fees: string }[];
 }
