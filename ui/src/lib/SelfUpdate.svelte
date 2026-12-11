@@ -75,7 +75,9 @@
 </script>
 
 {#if su?.release}
-  {#if su.job && jv.chip(su.job)}
+  {#if su.installed_not_running}
+    <span class="pill warn" title="The update installed {su.installed_not_running}, but the agent still runs {su.release}. Restart it on the server: sudo systemctl restart server-manager-agent">Restart needed: {su.installed_not_running} installed</span>
+  {:else if su.job && jv.chip(su.job)}
     <JobChip job={su.job} title="Updating Server Manager" onclick={() => jv.show()} />
   {:else if su.available}
     {#if admin}

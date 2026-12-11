@@ -1038,6 +1038,8 @@ export interface SelfUpdate {
   checked: number;
   error: string;
   job: SoftwareJob | null;
+  /** A release the last install put in place that isn't the one running (agent not restarted). */
+  installed_not_running?: string;
 }
 
 // ---------- Mainsail (core-control, ark-tbw) ----------

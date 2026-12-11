@@ -166,6 +166,16 @@ pub async fn status(st: &'static State, sw: &'static software::State, force: boo
     }
     u.channel = channel(&tag).into();
     u.job = software::job(sw).filter(|j| j.title.starts_with(TITLE));
+    // A finished install whose release isn't the running one: the agent wasn't restarted.
+    if let Some(j) = &u.job
+        && !j.running
+        && j.ok == Some(true)
+        && let Some(t) = j.title.strip_prefix(&format!("{TITLE} to "))
+        && tag_key(t).is_some()
+        && t != tag
+    {
+        u.installed_not_running = t.to_string();
+    }
     let last = st.last.lock().unwrap().clone();
     let due = match &last {
         None => true,

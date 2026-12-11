@@ -66,7 +66,7 @@ ensure_node() {
     aarch64) arch=arm64 ;;
     *) die "unsupported CPU architecture: $(uname -m)" ;;
   esac
-  if [ -x "$NODE_ROOT/bin/node" ] && "$NODE_ROOT/bin/node" -v | grep -q "^v$NODE_MAJOR\."; then
+  if [ -x "$NODE_ROOT/bin/node" ] && [[ "$("$NODE_ROOT/bin/node" -v)" == "v$NODE_MAJOR."* ]]; then
     return
   fi
   say "Downloading Node.js $NODE_MAJOR LTS (build-time only)"

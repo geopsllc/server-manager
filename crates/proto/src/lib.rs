@@ -1144,6 +1144,10 @@ pub struct SelfUpdate {
     pub error: String,
     /// The install job, while it runs or after it ran.
     pub job: Option<SoftwareJob>,
+    /// A release the last install job put in place that isn't the one running (the agent
+    /// wasn't restarted); "" = none.
+    #[serde(default)]
+    pub installed_not_running: String,
 }
 
 // ---------------- Software (apt) ----------------
