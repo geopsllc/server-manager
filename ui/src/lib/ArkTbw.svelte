@@ -68,7 +68,8 @@
 <Card title="Reward sharing" icon="users" span={6}>
   {#snippet extra()}
     <span class="faint small">{tbw.user}</span>
-    {#if tbw.update}<span class="pill warn" title={verTitle}>ark-tbw {version} → {tbw.latest}</span>
+    {#if tbw.update && admin && run}<button class="pill warn upd" disabled={busy} title="Update ark-tbw{tbw.service === 'system' ? ' (the system binary, then a restart)' : ''} · {verTitle}" onclick={() => run('upgrade')}>Update {version} → {tbw.latest}</button>
+    {:else if tbw.update}<span class="pill warn" title={verTitle}>ark-tbw {version} → {tbw.latest}</span>
     {:else if version}<span class="pill {tbw.latest && !tbw.update_error ? 'ok' : ''}" title={verTitle}>ark-tbw {version}{tbw.latest && !tbw.update_error ? ' · current' : ''}</span>{/if}
   {/snippet}
   <div class="vhead">
@@ -76,20 +77,19 @@
     {#if s}<span class="pill {s.live ? 'ok' : 'accent'}">{s.live ? 'live payouts' : 'shadow: nothing is sent'}</span>{/if}
     {#if s && s.blocked > 0}<span class="pill bad" title="ark-tbw payees">{s.blocked} can't be paid</span>{/if}
     {#if tbw.active === 'active' && tbw.since}<span class="faint small">up {duration(Math.max(0, now - tbw.since))}</span>{/if}
+    {#if s && s.indexed.height != null}<span class="small {indexedAge != null && indexedAge > 600 ? 'warn-text' : 'faint'}" title="ark-tbw has read the chain to block {s.indexed.height.toLocaleString()}">· synced {indexedAge != null ? (indexedAge < 90 ? `${Math.round(indexedAge)}s` : duration(Math.round(indexedAge))) + ' ago' : ''}</span>{/if}
     {#if tbw.restarts > 0}<span class="warn-text small">{tbw.restarts} restart{tbw.restarts === 1 ? '' : 's'}</span>{/if}
   </div>
   {#if tbw.error}<p class="bad-text small">{tbw.error}</p>{/if}
   {#if s}
     <dl>
-      <dt>Validator</dt><dd>{s.validator.name} <span class="faint">· {s.validator.network}</span></dd>
       {#if s.terms}
         <dt>Share</dt><dd>{pct(s.terms.share_bp)} to voters · keep {pct(s.terms.keep_bp)}{s.terms.share_fees ? ' · fees shared' : ''}</dd>
-        <dt>Keep goes to</dt><dd class="mono small" title={s.terms.keep_address ?? ''}>{s.terms.keep_address ? short(s.terms.keep_address) : 'stays in the validator wallet'}</dd>
+        <dt>Keep goes to</dt><dd class:mono={!!s.terms.keep_address} class:small={!!s.terms.keep_address} title={s.terms.keep_address ?? ''}>{s.terms.keep_address ? short(s.terms.keep_address) : 'stays in the validator wallet'}</dd>
       {/if}
       {#each s.pending_terms as p}<dt>From {p.from_height.toLocaleString()}</dt><dd>{pct(p.share_bp)} to voters</dd>{/each}
       <dt>Next payout</dt><dd>{next()}</dd>
       {#if s.unpaid}<dt>Unpaid</dt><dd>{coin(s.unpaid.voters)} {sym} to {s.voters} voter{s.voters === 1 ? '' : 's'} · keep {coin(s.unpaid.keep)}</dd>{/if}
-      <dt>Synced to</dt><dd class:warn-text={indexedAge != null && indexedAge > 600}>{#if s.indexed.height != null}block {s.indexed.height.toLocaleString()} <span class="faint">({indexedAge != null ? `${indexedAge < 90 ? `${Math.round(indexedAge)}s` : duration(Math.round(indexedAge))} ago` : ''})</span>{:else}—{/if}</dd>
       {#if s.settling || s.in_flight}<dt>Now</dt><dd>{s.settling} payout{s.settling === 1 ? '' : 's'} confirming · {s.in_flight} transaction{s.in_flight === 1 ? '' : 's'} in flight</dd>{/if}
     </dl>
   {:else if !tbw.error}
@@ -97,15 +97,13 @@
   {/if}
   {#if tbw.config}
     {@const c = tbw.config}
-    <dl class="cfg">
-      <dt>Payouts</dt><dd>{c.enabled ? 'live' : 'shadow'} · passphrase {c.passphrase ? 'set' : 'not set'} · every {c.every_blocks || '—'} own blocks · fee ≤ {c.max_fee} {sym}</dd>
-      <dt>API</dt><dd class="mono small">{c.api}</dd>
+    <dl>
+      <dt>Payouts</dt><dd title="Node API: {c.api}">every {c.every_blocks || '—'} own blocks · fee ≤ {c.max_fee} {sym}{#if !c.passphrase}<span class="warn-text"> · no passphrase</span>{/if}</dd>
     </dl>
   {/if}
   {#if admin && run}
     <div class="btns">
-      <button disabled={busy || !tbw.update} title={tbw.update ? `${version} → ${tbw.latest}${tbw.service === 'system' ? ' (the system binary, then a restart)' : ''}` : 'ark-tbw is current'} onclick={() => run('upgrade')}>Update</button>
-      <button disabled={busy || !tbw.config} onclick={() => ondialog?.('settings')}>Settings…</button>
+      <button disabled={busy || !tbw.config} title="Share, payouts, keep address, API" onclick={() => ondialog?.('settings')}>Settings…</button>
       <button disabled={busy || !tbw.config} title="The validator wallet's passphrase, that signs the payouts" onclick={() => ondialog?.('phrase')}>Passphrase…</button>
       <button disabled={busy} title="ark-tbw check: config, node and secret; changes nothing" onclick={() => run('check')}>Check</button>
       <button disabled={busy || tbw.active !== 'active'} title="Ask the service to pay out now" onclick={() => run('pay-now')}>Pay now</button>
@@ -138,11 +136,18 @@
   </Card>
 
   <Card title="Payout periods" icon="refresh" span={4}>
-    {#if s.periods.length}
+    {@const open = s.periods.find((p) => p.status === 'open')}
+    {@const closed = s.periods.filter((p) => p.status !== 'open').slice(0, 5)}
+    <div class="big num">{open ? coin(open.expected) : '0'} <span class="unit">{sym} owed so far</span></div>
+    <dl>
+      <dt>This period</dt><dd>{open ? `${open.blocks} block${open.blocks === 1 ? '' : 's'}${open.start ? ` since ${day(open.start)}` : ''}` : 'no blocks yet'}</dd>
+      <dt>Paid</dt><dd title="Paid ÷ owed over the periods below (carried-over balances included)">{closed.length ? ratio(closed.reduce((a, p) => a + BigInt(p.expected || '0'), 0n).toString(), closed.reduce((a, p) => a + BigInt(p.paid || '0'), 0n).toString()) + ' of what was owed' : '—'}</dd>
+    </dl>
+    {#if closed.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r">Owed</th><th class="r">Paid</th></tr></thead>
+        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r" title="The voters' share">Owed</th><th class="r" title="Paid ÷ owed (carried-over balances included); hover a row for details">Paid</th></tr></thead>
         <tbody>
-          {#each s.periods as p (p.from_height)}
+          {#each closed as p (p.from_height)}
             <tr title={`Blocks ${p.from_height.toLocaleString()}–${p.to_height?.toLocaleString() ?? 'now'} · owed ${coin(p.expected, 4)} · paid ${coin(p.paid, 4)} ${sym} to ${p.voters} voter${p.voters === 1 ? '' : 's'}${p.payout_id != null ? ` · payout #${p.payout_id}` : ''}`}>
               <td>{p.start ? day(p.start) : '—'}</td>
               <td><span class="pill {perCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
@@ -153,9 +158,8 @@
           {/each}
         </tbody>
       </table></div>
-      <p class="faint small foot">The blocks between payouts, newest first. Owed = the voters' share; Paid = paid ÷ owed (carried-over balances included). Hover a row for details.</p>
     {:else}
-      <p class="muted small">No blocks since the start yet.</p>
+      <p class="muted small">No finished periods yet.</p>
     {/if}
   </Card>
 
@@ -205,9 +209,9 @@
   .mini tr:last-child td { border-bottom-color: transparent; }
   .mini .r { text-align: right; }
   .k { font-size: 11px; padding: 1px 7px; }
-  .foot { margin: 6px 0 0; }
   .tw { overflow-x: auto; }
-  .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .upd { cursor: pointer; font: inherit; font-size: 12px; }
+  .upd:hover:not(:disabled) { filter: brightness(1.2); }
   .btns button { font-size: 12px; padding: 4px 10px; }
 </style>
