@@ -487,7 +487,7 @@ pub fn parse_updates(text: &str) -> IceUpdates {
         let Some(rest) = rest.trim_start().strip_prefix("installed ") else { continue };
         let Some((installed, rest)) = rest.split_once(" available ") else { continue };
         // The state is the last column; the version before it may hold a space.
-        const STATES: &[&str] = &["update available", "current", "unknown", "not installed", "not a git clone", "could not list releases"];
+        const STATES: &[&str] = &["update available", "current", "unknown", "not supported", "not installed", "not a git clone", "could not list releases", "could not check"];
         let rest = rest.trim();
         let at = STATES.iter().filter_map(|s| rest.rfind(s).map(|i| (i, *s))).filter(|(i, _)| *i == 0 || rest.as_bytes()[i - 1] == b' ').min_by_key(|(i, _)| *i);
         let (available, state, note) = match at {
@@ -496,6 +496,8 @@ pub fn parse_updates(text: &str) -> IceUpdates {
                 let state = match s {
                     "update available" => "update",
                     "current" | "unknown" => s,
+                    // Heartwood older than root-control's oldest supported release.
+                    "not supported" => "unsupported",
                     _ => "other",
                 };
                 (rest[..i].trim(), state, if state == "other" { tail } else { "" })
@@ -1029,6 +1031,7 @@ pub fn title(args: &[String]) -> String {
         "restart" => what("Restart"),
         "update" => match args.get(1).map(String::as_str) {
             Some("self") => "Update root-control".into(),
+            Some("core") if args.iter().any(|a| a == "--rollback") => "Roll back Heartwood".into(),
             Some("core") => "Update Heartwood".into(),
             _ => "Check for updates".into(),
         },
@@ -1359,7 +1362,8 @@ mod tests {
         let a = |v: &[&str]| check_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(a(&["status"]).is_ok());
         assert!(a(&["configure-forger", "--address", "tice1qqnxgevx357qskgfqe9w93wpagn5y7um0ftw2u3tzxmxmhvlwl2qccnmc5", "--relay", "192.0.2.4,17668,ab12"]).is_ok());
-        assert!(a(&["update", "core", "--tag", "v0.1.0-testnet.2", "--backup-db"]).is_ok());
+        assert!(a(&["update", "core", "--tag", "v0.1.0-testnet.4", "--backup-db"]).is_ok());
+        assert!(a(&["update", "core", "--rollback"]).is_ok());
         assert!(a(&["update"]).is_ok());
         assert!(a(&["update", "self"]).is_ok());
         assert!(a(&["update", "self", "--force"]).is_err());
@@ -1387,6 +1391,13 @@ mod tests {
         assert_eq!((u.tool.available.as_str(), u.tool.state.as_str(), u.tool.note.as_str()), ("", "other", "not a git clone: no self update"));
         assert_eq!((u.heartwood.installed.as_str(), u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("", "v0.1.0-testnet.3", "other"));
         // A version long enough to fill its column: one space before the state.
+        // root-control after Heartwood v0.1.0-testnet.3: `heartwood update --check`.
+        let u = parse_updates("    heartwood     installed v0.1.0-testnet.3        available v0.1.0-testnet.4        update available: root-control update core\n  - lowest supported Heartwood release: v0.1.0-testnet.3 (from the signed channel)\n");
+        assert_eq!((u.heartwood.installed.as_str(), u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("v0.1.0-testnet.3", "v0.1.0-testnet.4", "update"));
+        let u = parse_updates("    heartwood     installed heartwood 0.1.0       available v0.1.0-testnet.3        not supported\n");
+        assert_eq!((u.heartwood.installed.as_str(), u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("heartwood 0.1.0", "v0.1.0-testnet.3", "unsupported"));
+        let u = parse_updates("    heartwood     installed v0.1.0-testnet.3        available -                      could not check (heartwood update --check failed)\n");
+        assert_eq!((u.heartwood.available.as_str(), u.heartwood.state.as_str(), u.heartwood.note.as_str()), ("", "other", "could not check (heartwood update --check failed)"));
         let u = parse_updates("    heartwood     installed v0.1.0-testnet.3-very-long available v0.1.0-testnet.4-very-long update available: root-control update core\n");
         assert_eq!((u.heartwood.available.as_str(), u.heartwood.state.as_str()), ("v0.1.0-testnet.4-very-long", "update"));
     }

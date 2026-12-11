@@ -66,6 +66,7 @@
   // upgrade
   let tag = $state('');
   let backupDb = $state(false);
+  let rollback = $state(false);
   let syncWait = $state('');
   // log level
   let level = $state('info');
@@ -131,6 +132,7 @@
         return ['allow-forger', forgerIp.trim()];
       case 'upgrade': {
         const args = ['update', 'core'];
+        if (rollback) return [...args, '--rollback'];
         if (tag.trim()) {
           if (!/^[A-Za-z0-9._-]+$/.test(tag.trim())) return 'Bad tag.';
           args.push('--tag', tag.trim());
@@ -189,7 +191,7 @@
 
   const danger = $derived(kind === 'service' && service === 'stop');
   const go = $derived(
-    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : kind === 'upgrade' ? 'Update' : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
+    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : kind === 'upgrade' ? (rollback ? 'Roll back' : 'Update') : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
   );
 </script>
 
@@ -289,18 +291,23 @@
       {#if node?.heartwood?.installed || node?.heartwood?.available}
         <p class="vers">Installed <span class="mono">{node.heartwood.installed || '—'}</span> · newest <span class="mono">{node.heartwood.available || '—'}</span></p>
       {/if}
-      <p class="muted">Runs <span class="mono">root-control update core</span>, which does nothing if that release is already installed. Otherwise it downloads and verifies the release, then stops the forger and relay, replaces the binary, starts the relay, waits for it to sync and starts the forger. The forger misses slots while it's down. Read the release announcement first: it lists activation heights and store layout changes.</p>
+      <label class="check"><input type="checkbox" bind:checked={rollback} /> Roll back to the previous binary <span class="hint">(heartwood.prev, kept by the last update)</span></label>
+      {#if rollback}
+        <p class="muted">Runs <span class="mono">root-control update core --rollback</span>: puts the previous Heartwood back and restarts the running roles. A forger that was stopped stays stopped.</p>
+      {:else}
+      <p class="muted">Runs <span class="mono">root-control update core</span> (nothing happens if that release is installed), which hands over to <span class="mono">heartwood update</span>: it checks the signed release, swaps the binary (keeping the old one as <span class="mono">heartwood.prev</span>), restarts the relay, waits for it to sync, then restarts a forger that was running. The forger misses slots while it's down. Read the release announcement first: it lists activation heights and store layout changes.</p>
       <div class="row2">
         <label>
           Release tag
-          <input bind:this={first} class="mono" placeholder="newest" bind:value={tag} spellcheck="false" />
+          <input bind:this={first} class="mono" placeholder="newest (v0.1.0-testnet.3 or later)" bind:value={tag} spellcheck="false" />
         </label>
         <label>
           Sync wait (seconds)
           <input class="mono" placeholder="900" bind:value={syncWait} inputmode="numeric" />
         </label>
       </div>
-      <label class="check"><input type="checkbox" bind:checked={backupDb} /> Copy the database first <span class="hint">(needs free space for a second copy)</span></label>
+      <label class="check"><input type="checkbox" bind:checked={backupDb} /> Copy the database first <span class="hint">(stops the node for the copy; needs free space for a second copy)</span></label>
+      {/if}
     {:else if kind === 'level'}
       <p class="muted">The console level is what the log viewer shows. The log file level is what the doctor reads; keep it at info or debug.</p>
       <div class="row2">

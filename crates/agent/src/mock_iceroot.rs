@@ -163,7 +163,7 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         },
         "install-relay" => vec![
             ("Checking the host", "x86-64, systemd 257, curl jq gpg tar present"),
-            ("Downloading v0.1.0-testnet.1", "SHA256SUMS signature good; archive hashes match"),
+            ("Downloading v0.1.0-testnet.3", "SHA256SUMS signature good; archive hashes match"),
             ("Installing the binary", "~/.local/bin/heartwood: features: none"),
             ("Publishing the config", "heartwood config publish --network testnet"),
             ("Writing the join bundle and seeds", "exceptions.json is {}; 3 seeds"),
@@ -173,7 +173,7 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         ],
         "install-forger-host" => vec![
             ("Checking the host", "x86-64, systemd 257"),
-            ("Downloading v0.1.0-testnet.1", "signature and hashes good"),
+            ("Downloading v0.1.0-testnet.3", "signature and hashes good"),
             ("Installing the binary", "features: none"),
             ("Publishing the config", "heartwood config publish --network testnet"),
         ],

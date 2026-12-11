@@ -2520,7 +2520,8 @@ pub struct ArkTbwPayout {
 pub struct IceVersion {
     pub installed: String,
     pub available: String,
-    /// current | update | unknown | other (then `note` says why)
+    /// current | update | unknown | unsupported (Heartwood older than root-control's oldest
+    /// supported release: upgrade it by hand once) | other (then `note` says why)
     pub state: String,
     pub note: String,
 }

@@ -255,6 +255,11 @@
             <span>This page runs <span class="mono">root-control</span> as {n.user}, and {n.user} doesn't have it in <span class="mono">~/root-control</span>. Install it from GitHub, as {n.user}, with the <span class="mono">rcontrol</span> alias in <span class="mono">~/.bashrc</span>.</span>
             <button class="primary sm" disabled={!!jobOf(n)?.running || ov.missing_tools.includes('git')} title={ov.missing_tools.includes('git') ? 'Install git first (the banner above)' : ''} onclick={() => quick(n, ['tool-install'])}>Install root-control</button>
           </div>
+        {:else if n.updates?.heartwood.state === 'unsupported'}
+          <div class="banner">
+            <Icon name="updates" size={16} />
+            <span>Heartwood <span class="mono">{n.updates.heartwood.installed}</span> is older than root-control supports, so it can't update it. Upgrade it by hand once (the docs' "Upgrade by hand"), then updates run from here.</span>
+          </div>
         {:else if n.updates && hasUpdate(n)}
           {@const u = n.updates}
           <div class="banner">
@@ -437,7 +442,7 @@
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="btns2">
-                  <button disabled={busy(n) || current(n.updates?.heartwood)} title={current(n.updates?.heartwood) ? 'Heartwood is current' : 'root-control update core'} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
+                  <button disabled={busy(n) || n.updates?.heartwood.state === 'unsupported'} title={n.updates?.heartwood.state === 'unsupported' ? 'This Heartwood predates heartwood update: upgrade it by hand once' : current(n.updates?.heartwood) ? 'Heartwood is current; roll back to the previous binary from here' : 'root-control update core'} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
                   <button disabled={busy(n) || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'root-control is current' : 'git pull in ~/root-control, if GitHub has a newer version'} onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>
                   <button disabled={busy(n)} title="root-control update: installed and available versions" onclick={() => quick(n, ['update'])}>Check for updates</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
