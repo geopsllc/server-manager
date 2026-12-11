@@ -87,6 +87,17 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         secret,
         node_key: if secret { "85eb90f6472a5fa3003c77c2605541376f927e8857418423106bec7c34b687873e043523d690be2ff3a0e3481d50dc19".into() } else { String::new() },
         tbw_mismatch: String::new(),
+        consensus: Some(proto::MsConsensus {
+            round: 38_946,
+            round_block: ((height % 53) + 1) as u32,
+            blocks: 100,
+            first_try: 87,
+            missed: 13,
+            block_time_ms: 9_160,
+            in_round: secret.then_some(true),
+            produced: if secret { 2 } else { 0 },
+            error: String::new(),
+        }),
         data_size: Some(2_147_483_648),
         disk_free: 61_000_000_000,
         disk_total: 154_000_000_000,
@@ -146,9 +157,9 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
         .map(|k| proto::ArkTbwBlock { height: bh(k), at: ms - 320_000 - k * 856_000, reward: "2000000000000000000".into(), fee: if k == 2 { "31500000000000000".into() } else { "0".into() }, share_bp: 5000, voters: 3, payout: "999999990000000000".into(), kept: "1000000010000000000".into() })
         .collect();
     s.periods = vec![
-        proto::ArkTbwPeriod { status: "open".into(), from_height: height as i64 - 419, to_height: None, start: Some(ms - 3_400_000), end: None, mode: None, payout_id: None, blocks: 4, expected: "3999999960000000000".into(), paid: "0".into(), voters: 0 },
-        proto::ArkTbwPeriod { status: "done".into(), from_height: height as i64 - 4700, to_height: Some(height as i64 - 420), start: Some(ms - 42_000_000), end: Some(ms - 3_900_000), mode: Some("shadow".into()), payout_id: Some(3), blocks: 10, expected: "9999999900000000000".into(), paid: "9999999900000000000".into(), voters: 2 },
-        proto::ArkTbwPeriod { status: "done".into(), from_height: height as i64 - 9100, to_height: Some(height as i64 - 4701), start: Some(ms - 80_000_000), end: Some(ms - 42_500_000), mode: Some("shadow".into()), payout_id: Some(2), blocks: 10, expected: "9999999900000000000".into(), paid: "9999999900000000000".into(), voters: 2 },
+        proto::ArkTbwPeriod { status: "open".into(), from_height: height as i64 - 419, to_height: None, start: Some(ms - 3_400_000), end: None, mode: None, payout_id: None, blocks: 4, expected: "3999999960000000000".into(), owed: Some("3039999970000000000".into()), paid: "0".into(), voters: 0 },
+        proto::ArkTbwPeriod { status: "done".into(), from_height: height as i64 - 4700, to_height: Some(height as i64 - 420), start: Some(ms - 42_000_000), end: Some(ms - 3_900_000), mode: Some("shadow".into()), payout_id: Some(3), blocks: 10, expected: "9999999900000000000".into(), owed: Some("7599999920000000000".into()), paid: "7599999920000000000".into(), voters: 2 },
+        proto::ArkTbwPeriod { status: "done".into(), from_height: height as i64 - 9100, to_height: Some(height as i64 - 4701), start: Some(ms - 80_000_000), end: Some(ms - 42_500_000), mode: Some("shadow".into()), payout_id: Some(2), blocks: 10, expected: "9999999900000000000".into(), owed: Some("7599999920000000000".into()), paid: "7599999920000000000".into(), voters: 2 },
     ];
     s.payouts = (1..=3)
         .rev()

@@ -1,6 +1,6 @@
 <script lang="ts">
   /** ark-tbw (reward sharing on Mainsail) under one account: service, terms, the next payout,
-   * own blocks, payout periods and payouts, from `ark-tbw status --json`. */
+   * forged blocks, payout periods and payouts, from `ark-tbw status --json`. */
   import Card from './Card.svelte';
   import { ago, duration } from './format';
   import type { MsTbw } from './types';
@@ -43,10 +43,11 @@
   }
   const pct = (bp: number) => `${(bp / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
   const day = (ms: number) => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-  const short = (a: string) => (a.length > 22 ? `${a.slice(0, 8)}…${a.slice(-6)}` : a);
   const unitCls = (a: string) => (a === 'active' ? 'ok' : a === 'failed' ? 'bad' : a ? 'warn' : '');
   const perCls = (st: string) => (st === 'done' ? 'ok' : st === 'pending' ? 'warn' : 'plain');
   const payCls = (st: string) => (st === 'done' ? 'ok' : st === 'failed' ? 'bad' : st === 'pending' || st === 'sending' ? 'warn' : 'plain');
+  /** What the voters earned in a period: `owed` from ark-tbw 0.1.7 on, else the whole voter share. */
+  const owed = (p: { expected: string; owed?: string | null }) => p.owed ?? p.expected;
   /** Paid / expected, as a percentage. */
   function ratio(e: string, p: string): string {
     const E = BigInt(e || '0');
@@ -58,11 +59,18 @@
     const n = s?.next_payout;
     if (!n) return '—';
     const parts = [];
-    if (n.blocks_left != null) parts.push(n.blocks_left > 0 ? `after ${n.blocks_left} more own block${n.blocks_left === 1 ? '' : 's'}` : 'due now');
+    if (n.blocks_left != null) parts.push(n.blocks_left > 0 ? `after ${n.blocks_left} more forged block${n.blocks_left === 1 ? '' : 's'}` : 'due now');
     if (n.at != null) parts.push(n.at > nowMs ? `at ${day(n.at)}` : 'time reached');
     return `${parts.join(' or ') || '—'} · ${n.own_blocks} block${n.own_blocks === 1 ? '' : 's'} since the last`;
   }
 </script>
+
+{#snippet payRow()}
+  {#if tbw.config}
+    {@const c = tbw.config}
+    <dt>Payouts</dt><dd title="Node API: {c.api}">every {c.every_blocks || '—'} forged blocks · fee ≤ {c.max_fee} {sym}{#if !c.passphrase}<span class="warn-text"> · no passphrase</span>{/if}</dd>
+  {/if}
+{/snippet}
 
 {#if part !== 'details'}
 <Card title="Reward sharing" icon="users" span={6}>
@@ -85,22 +93,18 @@
     <dl>
       {#if s.terms}
         <dt>Share</dt><dd>{pct(s.terms.share_bp)} to voters · keep {pct(s.terms.keep_bp)}{s.terms.share_fees ? ' · fees shared' : ''}</dd>
-        <dt>Keep goes to</dt><dd class:mono={!!s.terms.keep_address} class:small={!!s.terms.keep_address} title={s.terms.keep_address ?? ''}>{s.terms.keep_address ? short(s.terms.keep_address) : 'stays in the validator wallet'}</dd>
+        <dt>Keep goes to</dt><dd class:mono={!!s.terms.keep_address} class:small={!!s.terms.keep_address}>{s.terms.keep_address || 'stays in the validator wallet'}</dd>
       {/if}
       {#each s.pending_terms as p}<dt>From {p.from_height.toLocaleString()}</dt><dd>{pct(p.share_bp)} to voters</dd>{/each}
       <dt>Next payout</dt><dd>{next()}</dd>
       {#if s.unpaid}<dt>Unpaid</dt><dd>{coin(s.unpaid.voters)} {sym} to {s.voters} voter{s.voters === 1 ? '' : 's'} · keep {coin(s.unpaid.keep)}</dd>{/if}
       {#if s.settling || s.in_flight}<dt>Now</dt><dd>{s.settling} payout{s.settling === 1 ? '' : 's'} confirming · {s.in_flight} transaction{s.in_flight === 1 ? '' : 's'} in flight</dd>{/if}
+      {@render payRow()}
     </dl>
   {:else if !tbw.error}
     <p class="muted small">Reading ark-tbw's status…</p>
   {/if}
-  {#if tbw.config}
-    {@const c = tbw.config}
-    <dl>
-      <dt>Payouts</dt><dd title="Node API: {c.api}">every {c.every_blocks || '—'} own blocks · fee ≤ {c.max_fee} {sym}{#if !c.passphrase}<span class="warn-text"> · no passphrase</span>{/if}</dd>
-    </dl>
-  {/if}
+  {#if !s && tbw.config}<dl>{@render payRow()}</dl>{/if}
   {#if admin && run}
     <div class="btns">
       <button disabled={busy || !tbw.config} title="Share, payouts, keep address, API" onclick={() => ondialog?.('settings')}>Settings…</button>
@@ -115,8 +119,8 @@
 {/if}
 
 {#if s && part !== 'main'}
-  <Card title="Own blocks" icon="activity" span={4}>
-    <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks split</span></div>
+  <Card title="Forged blocks" icon="activity" span={4}>
+    <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks processed</span></div>
     <dl>
       {#if s.blocks.since_height != null}<dt>Since</dt><dd>height {s.blocks.since_height.toLocaleString()}</dd>{/if}
       {#if s.last_payout}<dt>Last payout</dt><dd>block {s.last_payout.height.toLocaleString()} · {ago(s.last_payout.at)}</dd>{/if}
@@ -138,22 +142,22 @@
   <Card title="Payout periods" icon="refresh" span={4}>
     {@const open = s.periods.find((p) => p.status === 'open')}
     {@const closed = s.periods.filter((p) => p.status !== 'open').slice(0, 5)}
-    <div class="big num">{open ? coin(open.expected) : '0'} <span class="unit">{sym} owed so far</span></div>
+    <div class="big num">{open ? coin(owed(open)) : '0'} <span class="unit">{sym} owed so far</span></div>
     <dl>
       <dt>This period</dt><dd>{open ? `${open.blocks} block${open.blocks === 1 ? '' : 's'}${open.start ? ` since ${day(open.start)}` : ''}` : 'no blocks yet'}</dd>
-      <dt>Paid</dt><dd title="Paid ÷ owed over the periods below (carried-over balances included)">{closed.length ? ratio(closed.reduce((a, p) => a + BigInt(p.expected || '0'), 0n).toString(), closed.reduce((a, p) => a + BigInt(p.paid || '0'), 0n).toString()) + ' of what was owed' : '—'}</dd>
+      <dt>Paid</dt><dd title="Paid ÷ owed over the periods below (carried-over balances included)">{closed.length ? ratio(closed.reduce((a, p) => a + BigInt(owed(p) || '0'), 0n).toString(), closed.reduce((a, p) => a + BigInt(p.paid || '0'), 0n).toString()) + ' of what was owed' : '—'}</dd>
     </dl>
     {#if closed.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r" title="The voters' share">Owed</th><th class="r" title="Paid ÷ owed (carried-over balances included); hover a row for details">Paid</th></tr></thead>
+        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r" title="What the voters earned (shares that go to the keep, such as the validator's own vote, aren't counted)">Owed</th><th class="r" title="Paid ÷ owed (carried-over balances included); hover a row for details">Paid</th></tr></thead>
         <tbody>
           {#each closed as p (p.from_height)}
-            <tr title={`Blocks ${p.from_height.toLocaleString()}–${p.to_height?.toLocaleString() ?? 'now'} · owed ${coin(p.expected, 4)} · paid ${coin(p.paid, 4)} ${sym} to ${p.voters} voter${p.voters === 1 ? '' : 's'}${p.payout_id != null ? ` · payout #${p.payout_id}` : ''}`}>
+            <tr title={`Blocks ${p.from_height.toLocaleString()}–${p.to_height?.toLocaleString() ?? 'now'} · owed ${coin(owed(p), 4)}${p.owed != null && p.owed !== p.expected ? ` (of ${coin(p.expected, 4)}; the rest went to the keep)` : ''} · paid ${coin(p.paid, 4)} ${sym} to ${p.voters} voter${p.voters === 1 ? '' : 's'}${p.payout_id != null ? ` · payout #${p.payout_id}` : ''}`}>
               <td>{p.start ? day(p.start) : '—'}</td>
               <td><span class="pill {perCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
               <td class="r">{p.blocks}</td>
-              <td class="r">{coin(p.expected, 2)}</td>
-              <td class="r">{p.status === 'open' ? '—' : ratio(p.expected, p.paid)}</td>
+              <td class="r">{coin(owed(p), 2)}</td>
+              <td class="r">{p.status === 'open' ? '—' : ratio(owed(p), p.paid)}</td>
             </tr>
           {/each}
         </tbody>

@@ -15,8 +15,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsCheck, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
-use serde::{Serialize, de::DeserializeOwned};
+use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsCheck, MsConsensus, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::iceroot::{Account, EXIT_MARK, TITLE_MARK, amount_ok, candidates, dir_size, now, output, parse_job, parse_tbw_check, peers, read_plain, runuser, safe, space, strip_ansi, tbw_error, toml_get, toml_set, toml_str, unit_running, write_as};
@@ -30,6 +30,9 @@ const TBW_REPO: &str = "geopsllc/ark-tbw";
 const NET_EVERY: Duration = Duration::from_secs(10);
 const PM2_EVERY: Duration = Duration::from_secs(5);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
+const CONSENSUS_EVERY: Duration = Duration::from_secs(30);
+/// The newest blocks the Consensus tile looks at.
+const CONSENSUS_BLOCKS: u32 = 100;
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 const TBW_EVERY: Duration = Duration::from_secs(30);
@@ -247,6 +250,17 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
             }
         }
     }
+    if let Some(api) = public_api(&n.network) {
+        let key = format!("consensus/{}", n.network);
+        let genesis = st.cache.lock().unwrap().get(&format!("{key}/genesis")).and_then(|v| v.1.as_u64());
+        let raw: Option<(Option<u64>, ConsensusRaw)> = st.bg(key.clone(), CONSENSUS_EVERY, consensus_raw(api, genesis));
+        if let Some((g, raw)) = raw {
+            if let Some(g) = g {
+                st.cache.lock().unwrap().insert(format!("{key}/genesis"), (Instant::now(), Value::from(g)));
+            }
+            n.consensus = Some(consensus(&raw, n.validator.as_ref().map_or("", |v| v.address.as_str())));
+        }
+    }
     if n.tool {
         n.updates = updates(st, a).await;
     }
@@ -273,7 +287,8 @@ async fn pm2_process(a: &Account) -> Option<MsProcess> {
         since: e["pm_uptime"].as_i64().map(|ms| ms / 1000).unwrap_or(0),
         restarts: e["restart_time"].as_u64().unwrap_or(0) as u32,
         memory: p["monit"]["memory"].as_u64().unwrap_or(0),
-        cpu: p["monit"]["cpu"].as_f64().unwrap_or(0.0) as f32,
+        // pm2 gives a share of one core; the page shows it of all cores, as the IceRoot page does.
+        cpu: (p["monit"]["cpu"].as_f64().unwrap_or(0.0) / std::thread::available_parallelism().map_or(1, |n| n.get()) as f64) as f32,
         version: e["version"].as_str().unwrap_or("").to_string(),
     })
 }
@@ -379,6 +394,69 @@ pub fn bls_public_hex(mnemonic: &str) -> Option<String> {
     let master = blst::min_pk::SecretKey::derive_master_eip2333(seed.as_ref()).ok()?;
     let pk = master.derive_child_eip2333(0).sk_to_pk().compress();
     Some(pk.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The network's last blocks and this round's validators, as the public API has them.
+#[derive(Serialize, Deserialize, Default)]
+struct ConsensusRaw {
+    /// (number, header round, proposer, timestamp ms), newest first.
+    blocks: Vec<(u64, u32, String, i64)>,
+    round: u64,
+    round_block: u32,
+    validators: Vec<String>,
+    error: String,
+}
+
+async fn consensus_raw(api: &'static str, genesis: Option<u64>) -> (Option<u64>, ConsensusRaw) {
+    let mut r = ConsensusRaw::default();
+    // The first block after genesis starts round 1 (53 blocks a round).
+    let genesis = match genesis {
+        Some(g) => Some(g),
+        None => get(&format!("{api}/blocks?limit=1&orderBy=number:asc")).await.ok().and_then(|v| v["data"][0]["number"].as_u64()),
+    };
+    match get(&format!("{api}/blocks?limit={CONSENSUS_BLOCKS}")).await {
+        Ok(v) => {
+            r.blocks = v["data"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            let ts = b["timestamp"].as_str().and_then(|t| t.parse().ok()).or_else(|| b["timestamp"].as_i64())?;
+                            Some((b["number"].as_u64()?, b["round"].as_u64().unwrap_or(0) as u32, b["proposer"].as_str().unwrap_or("").to_lowercase(), ts))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        Err(e) => r.error = format!("{e:#}"),
+    }
+    if let (Some(g), Some(&(h, ..))) = (genesis, r.blocks.first())
+        && h > g
+    {
+        r.round = (h - g - 1) / 53 + 1;
+        r.round_block = ((h - g - 1) % 53 + 1) as u32;
+        if let Ok(v) = get(&format!("{api}/rounds/{}/validators", r.round)).await {
+            r.validators = v["data"].as_array().map(|a| a.iter().filter_map(|x| x["address"].as_str().map(str::to_lowercase)).collect()).unwrap_or_default();
+        }
+    }
+    (genesis, r)
+}
+
+/// The Consensus tile from the raw blocks, for the validator at `address` ("" = none).
+fn consensus(raw: &ConsensusRaw, address: &str) -> MsConsensus {
+    let b = &raw.blocks;
+    let address = address.to_lowercase();
+    let mut c = MsConsensus { round: raw.round, round_block: raw.round_block, blocks: b.len() as u32, error: raw.error.clone(), ..Default::default() };
+    c.first_try = b.iter().filter(|x| x.1 == 0).count() as u32;
+    c.missed = b.iter().map(|x| x.1).sum();
+    if b.len() > 1 {
+        c.block_time_ms = ((b[0].3 - b[b.len() - 1].3).max(0) / (b.len() as i64 - 1)) as u64;
+    }
+    if !address.is_empty() {
+        c.produced = b.iter().filter(|x| x.2 == address).count() as u32;
+        c.in_round = (!raw.validators.is_empty()).then(|| raw.validators.contains(&address));
+    }
+    c
 }
 
 pub fn parse_validator(d: &Value) -> MsValidator {
@@ -1229,7 +1307,7 @@ pub fn check_settings(s: &ArkTbwSettings) -> Result<()> {
         bail!("the keep address must be a 0x address, or empty");
     }
     if s.every_blocks > 100_000 {
-        bail!("pay at most every 100,000 own blocks");
+        bail!("pay at most every 100,000 forged blocks");
     }
     if !amount_ok(&s.min_amount) || !amount_ok(&s.max_fee) {
         bail!("amounts are TARK, like 0 or 0.25");
@@ -1255,7 +1333,7 @@ pub async fn set_settings(st: &'static State, user: &str, s: &ArkTbwSettings) ->
     let a = account(user)?;
     let (cfg, bin) = tbw_install(&a).with_context(|| format!("ark-tbw isn't installed for {}", a.name))?;
     if s.every_blocks == 0 && toml_get(&read_plain(&cfg).unwrap_or_default(), "payout", "at").is_none_or(|v| v.trim() == "[]") {
-        bail!("set how many own blocks to pay after (payout.at times aren't set)");
+        bail!("set how many forged blocks to pay after (payout.at times aren't set)");
     }
     let mut t = read_plain(&cfg).context("can't read ark-tbw's config")?;
     t = toml_set(&t, "network", "api", Some(&toml_str(&s.api)));
@@ -1346,6 +1424,21 @@ mod tests {
         assert_eq!(bp_percent(5000), "50");
         assert_eq!(bp_percent(8550), "85.5");
         assert_eq!(bp_percent(1), "0.01");
+    }
+
+    #[test]
+    fn consensus_tile() {
+        let raw = ConsensusRaw {
+            blocks: vec![(1060, 0, "0xaa".into(), 30_000), (1059, 2, "0xbb".into(), 21_000), (1058, 0, "0xaa".into(), 12_000)],
+            round: 20,
+            round_block: 52,
+            validators: vec!["0xaa".into(), "0xbb".into()],
+            error: String::new(),
+        };
+        let c = consensus(&raw, "0xAA");
+        assert_eq!((c.blocks, c.first_try, c.missed, c.block_time_ms, c.produced, c.in_round), (3, 2, 2, 9000, 2, Some(true)));
+        assert_eq!(consensus(&raw, "0xcc").in_round, Some(false));
+        assert_eq!(consensus(&raw, "").in_round, None);
     }
 
     #[test]

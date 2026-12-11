@@ -129,7 +129,6 @@
   const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
   const verText = (v: IceVersion) => (v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.installed || '—');
   const current = (v: IceVersion | undefined) => !!v && v.state === 'current';
-  const short = (k: string) => (k.length > 22 ? `${k.slice(0, 10)}…${k.slice(-8)}` : k);
   function lastBlock(n: MsNode): string {
     const at = n.validator?.last_block_at;
     if (!at) return '—';
@@ -207,7 +206,7 @@
         {/if}
 
         <div class="grid">
-          <Card title="Node" icon="server" span={4}>
+          <Card title="Node" icon="server" span={3}>
             <div class="big"><span class="pill {procCls(p?.status)}">{p ? p.status : n.pm2 ? 'not in pm2' : 'pm2 not running'}</span></div>
             <dl>
               {#if p?.version}<dt>Mainsail</dt><dd>{p.version}</dd>{/if}
@@ -215,10 +214,9 @@
               {#if p}<dt>Restarts</dt><dd class:warn-text={p.restarts > 0}>{p.restarts}</dd>{/if}
               <dt>Peers</dt><dd>{n.peers_in} in · {n.peers_out} out</dd>
               <dt>P2P port</dt><dd>{n.p2p_port}/tcp</dd>
-              <dt>Mnemonic</dt><dd class:warn-text={!n.secret && !!n.validator?.rank}>{n.secret ? 'set' : 'not set'}</dd>
             </dl>
           </Card>
-          <Card title="Sync" icon="refresh" span={4}>
+          <Card title="Sync" icon="refresh" span={3}>
             {#if n.height != null}
               <div class="big num">{num(n.height)}</div>
               <dl>
@@ -231,11 +229,26 @@
               {#if n.net_height != null}<dl><dt>Network</dt><dd>{num(n.net_height)}</dd></dl>{/if}
             {/if}
           </Card>
-          <Card title="Resources" icon="cpu" span={4}>
+          <Card title="Consensus" icon="shield" span={3}>
+            {@const c = n.consensus}
+            {#if c && c.blocks}
+              <div class="big num">{num(c.round)} <span class="unit">round · block {c.round_block} of 53</span></div>
+              <dl>
+                <dt>Finality</dt><dd title="A block is committed once more than two thirds of the round's 53 validators sign it, and can't be reverted">instant</dd>
+                <dt>First try</dt><dd class:warn-text={c.first_try / c.blocks < 0.7} title="Of the last {c.blocks} blocks, those the first proposer produced">{Math.round((c.first_try / c.blocks) * 100)}% · {c.missed} missed</dd>
+                <dt>Block time</dt><dd>{(c.block_time_ms / 1000).toFixed(1)} s</dd>
+                {#if c.in_round != null}<dt>This round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active}>{c.in_round ? `in it · produced ${c.produced} of the last ${c.blocks}` : 'not in it'}</dd>{/if}
+              </dl>
+            {:else}
+              <p class="muted small">{c?.error ? `Couldn't read the network: ${c.error}` : 'Reading the network…'}</p>
+            {/if}
+          </Card>
+          <Card title="Resources" icon="cpu" span={3}>
             <div class="big num">{(p?.cpu ?? 0).toFixed(1)}% <span class="unit">CPU</span></div>
             <dl>
+              <dt>CPU</dt><dd>{(p?.cpu ?? 0).toFixed(1)}% of all cores</dd>
               <dt>Memory</dt><dd>{p ? bytes(p.memory) : '—'}</dd>
-              <dt>Data</dt><dd>{n.data_size != null ? bytes(n.data_size) : '…'}</dd>
+              <dt>Database</dt><dd>{n.data_size != null ? bytes(n.data_size) : '…'}</dd>
               <dt>Disk free</dt><dd class:warn-text={diskPct(n) > 85}>{bytes(n.disk_free)} of {bytes(n.disk_total)}</dd>
             </dl>
             <div class="bar"><div style:width="{diskPct(n)}%" class:warn={diskPct(n) > 85}></div></div>
@@ -262,7 +275,7 @@
                 <dt>Last block</dt><dd>{v.last_block != null ? `${num(v.last_block)} · ${lastBlock(n)}` : '—'}</dd>
                 <dt>Balance</dt><dd>{coin(v.balance)} TARK</dd>
                 <dt>Address</dt><dd class="mono small">{v.address}</dd>
-                <dt>BLS key</dt><dd class="mono small" title={v.public_key}>{short(v.public_key)}</dd>
+                <dt>BLS key</dt><dd class="mono small">{v.public_key}</dd>
               </dl>
             {:else if n.validator_name}
               <p class="muted small">{n.validator_error ? `Couldn't read ${n.validator_name}: ${n.validator_error}` : `Reading ${n.validator_name}…`}</p>

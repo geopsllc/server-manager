@@ -1050,6 +1050,18 @@ export interface MsOverview {
   job: SoftwareJob | null;
 }
 
+export interface MsConsensus {
+  round: number;
+  round_block: number;
+  blocks: number;
+  first_try: number;
+  missed: number;
+  block_time_ms: number;
+  in_round: boolean | null;
+  produced: number;
+  error: string;
+}
+
 export interface MsNode {
   user: string;
   network: string;
@@ -1068,6 +1080,7 @@ export interface MsNode {
   secret: boolean;
   node_key: string;
   tbw_mismatch: string;
+  consensus: MsConsensus | null;
   data_size: number | null;
   disk_free: number;
   disk_total: number;
@@ -1146,7 +1159,7 @@ export interface ArkTbwStatus {
   blocked: number;
   unpaid: { voters: string; keep: string } | null;
   blocks: { count: number; since_height: number | null; recent: { height: number; at: number; reward: string; fee: string; share_bp: number; voters: number; payout: string; kept: string }[] };
-  periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; paid: string; voters: number }[];
+  periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; owed?: string | null; paid: string; voters: number }[];
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
   payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; fees: string }[];
 }

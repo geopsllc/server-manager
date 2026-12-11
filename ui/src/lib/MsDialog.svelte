@@ -74,7 +74,7 @@
       if (new TextEncoder().encode(f.memo).length > 255) return 'The memo is at most 255 bytes.';
       if (f.keep_address.trim() && !addrOk(f.keep_address)) return 'The keep address is a 0x address, or empty.';
       const e = Number(every);
-      if (!Number.isInteger(e) || e < 1 || e > 100000) return 'Pay every 1 to 100,000 own blocks.';
+      if (!Number.isInteger(e) || e < 1 || e > 100000) return 'Pay every 1 to 100,000 forged blocks.';
       if (!amountOk(f.min_amount) || !amountOk(f.max_fee)) return 'Amounts are TARK, like 0 or 0.25.';
       if (!/[1-9]/.test(f.max_fee)) return 'The maximum fee must be above zero.';
       if (goingLive && !settings?.passphrase) return 'Set the validator wallet passphrase first: live payouts are signed with it.';
@@ -142,18 +142,18 @@
         <span>It starts in <strong>shadow mode</strong>: every block is split and every payout recorded, nothing is sent. To go live: set the validator wallet's passphrase here, then switch on payouts in Settings.</span>
       </div>
     {:else if kind === 'settings'}
-      <p class="muted">Written to <span class="mono">~/.ark-tbw/config.toml</span>. Saving runs <span class="mono">ark-tbw check</span>, then reloads the service. A new voter share applies from the next block (<span class="mono">ark-tbw share set</span>); blocks already split keep theirs.</p>
+      <p class="muted">Written to <span class="mono">~/.ark-tbw/config.toml</span>. Saving runs <span class="mono">ark-tbw check</span>, then reloads the service. A new voter share applies from the next block (<span class="mono">ark-tbw share set</span>); blocks already processed keep theirs.</p>
       <div class="row2">
         <label>Validator<input bind:this={first} bind:value={f.name} spellcheck="false" /></label>
         <label>Node API<input class="mono" bind:value={f.api} spellcheck="false" /></label>
       </div>
       <div class="row3">
         <label>Voter share (%)<input class="mono" bind:value={f.share} /></label>
-        <label>Pay every (own blocks)<input type="number" min="1" max="100000" bind:value={every} /></label>
+        <label>Pay every (forged blocks)<input type="number" min="1" max="100000" bind:value={every} /></label>
         <label>Smallest payout (TARK)<input class="mono" bind:value={f.min_amount} /></label>
       </div>
-      <div class="row2">
-        <label>Keep address <span class="hint">empty: stays in the validator wallet</span><input class="mono" bind:value={f.keep_address} placeholder="0x…" spellcheck="false" /></label>
+      <div class="row2 wide">
+        <label>Keep address<input class="mono" bind:value={f.keep_address} placeholder="empty: stays in the validator wallet" spellcheck="false" /></label>
         <label>Maximum fee (TARK)<input class="mono" bind:value={f.max_fee} /></label>
       </div>
       <label>Payout memo <span class="hint">public, on every payout</span><input bind:value={f.memo} maxlength="255" /></label>
@@ -219,6 +219,9 @@
   .hint { color: var(--faint); font-size: 11.5px; }
   .row2 { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; }
   .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+  .row2.wide { grid-template-columns: 2.6fr 1fr; }
+  /* Inputs line up even when a label wraps. */
+  .row2 > label, .row3 > label { justify-content: flex-end; }
   .mono { font-family: var(--mono); }
   textarea { resize: vertical; }
   .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }

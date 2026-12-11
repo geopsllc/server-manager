@@ -2253,6 +2253,27 @@ pub struct MsOverview {
     pub job: Option<SoftwareJob>,
 }
 
+/// Mainsail's consensus as the public API shows it. A block is final once it's committed
+/// (more than 2/3 of the round's validators sign it), so finality is the height itself.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsConsensus {
+    /// The validator round (53 blocks each), and the newest block's place in it (1–53).
+    pub round: u64,
+    pub round_block: u32,
+    /// The blocks looked at (the newest ones), and how many took the first proposal.
+    pub blocks: u32,
+    pub first_try: u32,
+    /// Proposals missed in those blocks (a block's header round counts the misses before it).
+    pub missed: u32,
+    /// Mean time between those blocks.
+    pub block_time_ms: u64,
+    /// The validator shown is in this round's 53; None = no validator or not known.
+    pub in_round: Option<bool>,
+    /// Blocks that validator proposed among those looked at.
+    pub produced: u32,
+    pub error: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MsNode {
     pub user: String,
@@ -2292,6 +2313,9 @@ pub struct MsNode {
     /// ark-tbw pays for a different validator than this node produces for.
     #[serde(default)]
     pub tbw_mismatch: String,
+    /// The network's consensus over its last blocks (public API); None = not read yet.
+    #[serde(default)]
+    pub consensus: Option<MsConsensus>,
     /// Health checks, worst first; empty = not read yet.
     pub checks: Vec<MsCheck>,
 }
@@ -2497,6 +2521,10 @@ pub struct ArkTbwPeriod {
     pub payout_id: Option<i64>,
     pub blocks: i64,
     pub expected: String,
+    /// What of `expected` the voter accounts earned (ark-tbw 0.1.7 on); the rest went to
+    /// the keep (the validator's own vote, a voting keep address, voters set to keep).
+    #[serde(default)]
+    pub owed: Option<String>,
     pub paid: String,
     pub voters: i64,
 }
