@@ -1066,6 +1066,8 @@ export interface MsNode {
   peers_in: number;
   peers_out: number;
   secret: boolean;
+  node_key: string;
+  tbw_mismatch: string;
   data_size: number | null;
   disk_free: number;
   disk_total: number;

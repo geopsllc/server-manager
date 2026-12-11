@@ -342,6 +342,16 @@ pub enum Request {
     MsTbwSettings { session: SessionToken, user: String, settings: ArkTbwSettings },
     /// Write the validator wallet's passphrase into ark-tbw's secret file.
     MsTbwPhrase { session: SessionToken, user: String, phrase: Secret },
+    /// Mainsail's pm2 logs and ark-tbw's journal, newest `lines`, or what came after `cursor`.
+    MsLogs {
+        session: SessionToken,
+        user: String,
+        /// mainsail | errors | ark-tbw
+        sources: Vec<String>,
+        #[serde(default)]
+        cursor: String,
+        lines: u32,
+    },
     MsCancel { session: SessionToken, user: String },
     MsDismiss { session: SessionToken, user: String },
     /// Command line, open files, sockets and more for one process.
@@ -2267,15 +2277,21 @@ pub struct MsNode {
     pub peers_out: u32,
     /// validators.json holds a mnemonic (never read out).
     pub secret: bool,
+    /// The BLS public key of that mnemonic (hex), which finds the validator on chain.
+    #[serde(default)]
+    pub node_key: String,
     pub data_size: Option<u64>,
     pub disk_free: u64,
     pub disk_total: u64,
-    /// The validator shown, and where its name comes from: "ark-tbw", "page" or "".
+    /// The validator shown, and how it was found: "node" (this node's key), "ark-tbw", "page" or "".
     pub validator_name: String,
     pub validator_source: String,
     pub validator: Option<MsValidator>,
     pub validator_error: String,
     pub updates: Option<MsUpdates>,
+    /// ark-tbw pays for a different validator than this node produces for.
+    #[serde(default)]
+    pub tbw_mismatch: String,
     /// Health checks, worst first; empty = not read yet.
     pub checks: Vec<MsCheck>,
 }

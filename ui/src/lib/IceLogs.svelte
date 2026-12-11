@@ -1,20 +1,39 @@
 <script lang="ts">
-  /** The node's service logs, live, with a role filter. */
-  import { onMount } from 'svelte';
+  /** A node's logs, live, with a source filter: Heartwood's units by default, or any
+   * endpoint that answers { lines, cursor } the same way. */
+  import { onMount, untrack } from 'svelte';
   import { api, ApiError } from './api';
   import Icon from './Icon.svelte';
   import type { IceLogLine } from './types';
 
-  let { user, network, onclose }: { user: string; network: string; onclose: () => void } = $props();
+  let {
+    user,
+    network,
+    onclose,
+    url = '/iceroot/logs',
+    sources = [
+      { id: 'relay', label: 'relay' },
+      { id: 'forger', label: 'forger' },
+      { id: 'forger-first', label: 'first start' },
+    ],
+    selected,
+    from = 'from the systemd journal',
+  }: {
+    user: string;
+    network: string;
+    onclose: () => void;
+    url?: string;
+    sources?: { id: string; label: string }[];
+    /** The sources shown at first (default: all). */
+    selected?: string[];
+    /** What the footer says the lines come from. */
+    from?: string;
+  } = $props();
 
-  const ROLES = [
-    { id: 'relay', label: 'relay' },
-    { id: 'forger', label: 'forger' },
-    { id: 'forger-first', label: 'first start' },
-  ];
+  const ROLES = untrack(() => sources);
   const MAX = 3000;
 
-  let roles = $state<string[]>(ROLES.map((r) => r.id));
+  let roles = $state<string[]>(untrack(() => selected ?? ROLES.map((r) => r.id)));
   let lines = $state<IceLogLine[]>([]);
   let cursor = '';
   let err = $state('');
@@ -26,8 +45,8 @@
 
   async function fetchMore(g: number) {
     try {
-      const q = new URLSearchParams({ user, network, roles: roles.join(','), cursor, lines: cursor ? '1000' : '400' });
-      const r = await api<{ lines: IceLogLine[]; cursor: string }>(`/iceroot/logs?${q}`);
+      const q = new URLSearchParams({ user, network, roles: roles.join(','), sources: roles.join(','), cursor, lines: cursor ? '1000' : '400' });
+      const r = await api<{ lines: IceLogLine[]; cursor: string }>(`${url}?${q}`);
       if (g !== gen) return;
       err = '';
       cursor = r.cursor;
@@ -72,7 +91,7 @@
   }
 
   const shown = $derived(filter ? lines.filter((l) => l.msg.toLowerCase().includes(filter.toLowerCase())) : lines);
-  const time = (t: number) => new Date(t).toLocaleTimeString([], { hour12: false });
+  const time = (t: number) => (t ? new Date(t).toLocaleTimeString([], { hour12: false }) : '');
   const cls = (m: string) => (/\b(ERROR|CRITICAL|ALERT|EMERGENCY|error|panic)\b/.test(m) ? 'bad' : /\b(WARN|WARNING|warning)\b/.test(m) ? 'warn' : /\bDEBUG\b/.test(m) ? 'dim' : '');
 </script>
 
@@ -81,7 +100,7 @@
 <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
   <div class="panel">
     <div class="head">
-      <span class="title"><Icon name="activity" size={16} /> Logs <span class="faint">· {user} on {network}</span></span>
+      <span class="title"><Icon name="activity" size={16} /> Logs <span class="faint">· {user} · {network}</span></span>
       <div class="chips">
         {#each ROLES as r}
           <button class="chip {r.id}" class:on={roles.includes(r.id)} onclick={() => toggle(r.id)}>{r.label}</button>
@@ -103,7 +122,7 @@
       {/each}
     </div>
     <div class="foot faint">
-      {shown.length} line{shown.length === 1 ? '' : 's'}{paused ? ' · paused' : follow ? ' · following' : ' · scroll to the bottom to follow'} · from the systemd journal
+      {shown.length} line{shown.length === 1 ? '' : 's'}{paused ? ' · paused' : follow ? ' · following' : ' · scroll to the bottom to follow'} · {from}
     </div>
   </div>
 </div>
@@ -119,6 +138,10 @@
   .chip { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: transparent; border: 1px solid var(--border-strong); color: var(--faint); }
   .chip.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); background: var(--accent-dim); }
   .chip.forger.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .chip.errors.on, .role.errors { color: var(--bad); }
+  .chip.errors.on { border-color: color-mix(in srgb, var(--bad) 50%, transparent); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+  .chip.ark-tbw.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .role.ark-tbw { color: var(--ok); }
   .chip.forger-first.on { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
   .search { width: 180px; font-size: 12.5px; }
   .body { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); }

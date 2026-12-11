@@ -9,6 +9,7 @@
   import Card from '../lib/Card.svelte';
   import Icon from '../lib/Icon.svelte';
   import IceJobCard from '../lib/IceJob.svelte';
+  import IceLogs from '../lib/IceLogs.svelte';
   import JobChip from '../lib/JobChip.svelte';
   import JobPopup from '../lib/JobPopup.svelte';
   import MsDialog, { type MsDialogKind } from '../lib/MsDialog.svelte';
@@ -27,6 +28,8 @@
   /** The job pop-up: whose job, and whether its start is still on the way. */
   let jobFor = $state<{ user: string; pending: boolean } | null>(null);
   let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => j.user === jobFor!.user) : undefined);
+  /** The live log viewer: whose, and which sources it starts with. */
+  let logsFor = $state<{ user: string; selected: string[] } | null>(null);
   /** A system ark-tbw's upgrade (a software job, as root). */
   const tv = new JobView();
 
@@ -69,6 +72,10 @@
 
   async function runJob(user: string, args: string[], ask?: string) {
     if (ask && !confirm(ask)) return;
+    if (args[0] === 'tbw' && args[1] === 'logs') {
+      logsFor = { user, selected: ['ark-tbw'] };
+      return;
+    }
     const sys = args[0] === 'tbw' && args[1] === 'upgrade' && ov?.tbw.find((t) => t.user === user)?.service === 'system';
     if (sys) tv.starting();
     else jobFor = { user, pending: true };
@@ -236,7 +243,7 @@
 
           <Card title="Validator" icon="star" span={6}>
             {#snippet extra()}
-              {#if n.validator_source === 'ark-tbw'}<span class="faint small">from ark-tbw</span>{:else if admin}<button class="ghost sm" onclick={() => (dlg = { kind: 'validator', user: n.user, node: n })}>{n.validator_name ? 'Change…' : 'Choose…'}</button>{/if}
+              {#if n.validator_source === 'node'}<span class="faint small" title="The public key of this node's mnemonic: {n.node_key}">this node's key</span>{:else if n.validator_source === 'ark-tbw'}<span class="faint small" title="This node has no mnemonic set, so ark-tbw's validator is shown">from ark-tbw</span>{:else if admin}<button class="ghost sm" onclick={() => (dlg = { kind: 'validator', user: n.user, node: n })}>{n.validator_name ? 'Change…' : 'Choose…'}</button>{/if}
             {/snippet}
             {#if n.validator}
               {@const v = n.validator}
@@ -248,6 +255,7 @@
                 {:else}<span class="pill {active ? 'ok' : 'plain'}">{active ? 'active' : 'standby'} · rank {v.rank}</span>{/if}
                 {#if active && !n.secret}<span class="pill bad">no mnemonic here</span>{/if}
               </div>
+              {#if n.tbw_mismatch}<p class="warn-text small">{n.tbw_mismatch}</p>{/if}
               <dl class="two">
                 <dt>Votes</dt><dd>{coin(v.votes)} TARK · {v.voters} voter{v.voters === 1 ? '' : 's'}</dd>
                 <dt>Produced</dt><dd>{num(v.produced)} block{v.produced === 1 ? '' : 's'} · {coin(v.forged)} TARK</dd>
@@ -259,7 +267,7 @@
             {:else if n.validator_name}
               <p class="muted small">{n.validator_error ? `Couldn't read ${n.validator_name}: ${n.validator_error}` : `Reading ${n.validator_name}…`}</p>
             {:else}
-              <p class="muted small">No validator chosen. ark-tbw's validator shows here when it's installed; for a node without it, choose one.</p>
+              <p class="muted small">{n.validator_error || "No mnemonic is set on this node, so it doesn't produce blocks. ark-tbw's validator shows here when it's installed; otherwise choose one to watch."}</p>
             {/if}
           </Card>
 
@@ -304,7 +312,7 @@
               <div class="group">
                 <h3>Mainsail</h3>
                 <div class="btns2">
-                  <button disabled={busy(n.user) || !n.pm2} onclick={() => runJob(n.user, ['logs'])}>Log</button>
+                  <button onclick={() => (logsFor = { user: n.user, selected: ['mainsail', 'errors'] })}>Logs</button>
                   <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['status'])}>Status</button>
                   {#if p?.status === 'online'}
                     <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['restart'], 'Restart Mainsail? It misses its blocks while it starts.')}>Restart…</button>
@@ -368,6 +376,18 @@
 
 {#if jobFor}
   <IceJobCard job={shownJob} user={jobFor.user} network="mainsail" label="Mainsail" base="/mainsail" {command} now={nowS} onclose={() => (jobFor = null)} onchange={(m) => (m && flash(m.cls, m.text), load())} />
+{/if}
+
+{#if logsFor}
+  <IceLogs
+    user={logsFor.user}
+    network="Mainsail"
+    url="/mainsail/logs"
+    sources={[{ id: 'mainsail', label: 'mainsail' }, { id: 'errors', label: 'errors' }, ...(ov?.tbw.some((t) => t.user === logsFor!.user) ? [{ id: 'ark-tbw', label: 'ark-tbw' }] : [])]}
+    selected={logsFor.selected}
+    from="from pm2's log files and the journal"
+    onclose={() => (logsFor = null)}
+  />
 {/if}
 
 {#if tv.open}

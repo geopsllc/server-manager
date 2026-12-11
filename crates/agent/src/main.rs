@@ -1664,7 +1664,8 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         Request::MsSecret { session, user, phrase } => {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, account = %user, "mainsail validator mnemonic");
-            Ok(done(mainsail::set_secret(agent.mainsail, &user, &phrase.0).await))
+            let phrase = zeroize::Zeroizing::new(phrase.0);
+            Ok(done(mainsail::set_secret(agent.mainsail, &user, &phrase).await))
         }
         Request::MsValidatorName { session, user, name } => {
             require!(agent, &session, Need::Admin);
@@ -1678,7 +1679,15 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         Request::MsTbwPhrase { session, user, phrase } => {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, account = %user, "ark-tbw passphrase");
-            Ok(done(mainsail::set_phrase(agent.mainsail, &user, &phrase.0).await))
+            let phrase = zeroize::Zeroizing::new(phrase.0);
+            Ok(done(mainsail::set_phrase(agent.mainsail, &user, &phrase).await))
+        }
+        Request::MsLogs { session, user, sources, cursor, lines } => {
+            require!(agent, &session, Need::Admin);
+            Ok(match mainsail::logs(agent.mainsail, &user, &sources, &cursor, lines).await {
+                Ok((lines, cursor)) => Response::IceLogs { lines, cursor },
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
         }
         Request::MsCancel { session, user } => {
             let s = require!(agent, &session, Need::Elevated);

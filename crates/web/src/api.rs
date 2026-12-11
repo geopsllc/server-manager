@@ -162,6 +162,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/mainsail/validator", post(ms_validator))
         .route("/api/mainsail/tbw/settings", post(ms_tbw_settings))
         .route("/api/mainsail/tbw/phrase", post(ms_tbw_phrase))
+        .route("/api/mainsail/logs", get(ms_logs))
         .route("/api/mainsail/cancel", post(ms_cancel))
         .route("/api/mainsail/dismiss", post(ms_dismiss))
         .route("/api/processes/{pid}", get(process_detail))
@@ -1665,6 +1666,24 @@ struct MsTbwSettingsBody {
 
 async fn ms_tbw_settings(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsTbwSettingsBody>) -> ApiResult<Json<serde_json::Value>> {
     done(&app, Request::MsTbwSettings { session: s.token, user: b.user, settings: b.settings }).await
+}
+
+#[derive(Deserialize)]
+struct MsLogsQuery {
+    user: String,
+    #[serde(default)]
+    sources: String,
+    #[serde(default)]
+    cursor: String,
+    lines: Option<u32>,
+}
+
+async fn ms_logs(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<MsLogsQuery>) -> ApiResult<Json<serde_json::Value>> {
+    let sources = q.sources.split(',').map(str::trim).filter(|r| !r.is_empty()).map(String::from).take(8).collect();
+    match call(&app, Request::MsLogs { session: s.token, user: q.user, sources, cursor: q.cursor, lines: q.lines.unwrap_or(300) }).await? {
+        AgentResp::IceLogs { lines, cursor } => Ok(Json(json!({ "lines": lines, "cursor": cursor }))),
+        _ => Err(unexpected()),
+    }
 }
 
 #[derive(Deserialize)]

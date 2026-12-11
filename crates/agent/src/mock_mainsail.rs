@@ -85,11 +85,13 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         peers_in: 14,
         peers_out: 9,
         secret,
+        node_key: if secret { "85eb90f6472a5fa3003c77c2605541376f927e8857418423106bec7c34b687873e043523d690be2ff3a0e3481d50dc19".into() } else { String::new() },
+        tbw_mismatch: String::new(),
         data_size: Some(2_147_483_648),
         disk_free: 61_000_000_000,
         disk_total: 154_000_000_000,
         validator_name: vname.clone(),
-        validator_source: source.into(),
+        validator_source: if secret { "node".into() } else { source.into() },
         validator: (!vname.is_empty()).then(|| MsValidator {
             name: vname.clone(),
             address: "0x9f3C1a7E2b4D6c8A0e1F3b5D7c9E1a3B5d7F9e21".into(),
@@ -232,4 +234,28 @@ fn jobs(st: &State) -> Vec<proto::IceJob> {
             crate::iceroot::parse_job(user, "mainsail", &text, running, *started)
         })
         .collect()
+}
+
+// ---------- logs ----------
+
+const LINE_MS: i64 = 1500;
+
+/// A line every 1.5 s: Mainsail mostly, ark-tbw now and then; the cursor is the last time.
+pub fn logs(sources: &[&str], cursor: &str, lines: u32) -> (Vec<proto::IceLogLine>, String) {
+    let end = now() * 1000 / LINE_MS;
+    let from = cursor.parse::<i64>().map(|c| c / LINE_MS + 1).unwrap_or(end - lines.clamp(1, 2000) as i64);
+    let mut out = vec![];
+    for k in from..=end {
+        let h = 24_800_000 + (k * LINE_MS / 1000 - 1_796_000_000).max(0) / 8;
+        let (src, msg) = match k % 9 {
+            0 => ("ark-tbw", format!("block {h} split: 3 voters")),
+            4 if k % 36 == 4 => ("errors", "WARN: peer 203.0.113.7 timed out".to_string()),
+            1 | 5 => ("mainsail", format!("INFO: Received block {h} from 198.51.100.{}", 10 + k % 40)),
+            _ => ("mainsail", format!("INFO:   [P2P] 198.51.100.{} has downloaded 1 block from block number {h}", 10 + k % 40)),
+        };
+        if sources.contains(&src) {
+            out.push(proto::IceLogLine { t: k * LINE_MS, role: src.into(), msg });
+        }
+    }
+    (out, (end * LINE_MS).to_string())
 }

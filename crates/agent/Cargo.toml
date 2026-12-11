@@ -25,5 +25,9 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 crc32fast = "1.5.6"
 libc = "0.2"
+# Mainsail: the validator's BLS public key from its mnemonic (EIP-2333), to find it on chain.
+blst = { version = "0.3", features = ["portable"] }
+bip39 = { version = "2", features = ["zeroize"] }
+zeroize = { version = "1", features = ["serde"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 

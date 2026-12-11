@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceVersion, MsCheck, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
+use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsCheck, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -61,6 +61,9 @@ pub struct State {
     pub mock_ran: Mutex<Vec<Vec<String>>>,
     pub mock_tbw: Mutex<ArkTbwSettings>,
     pub mock_names: Mutex<HashMap<String, String>>,
+    /// Per account: validators.json's change time, whether it holds a mnemonic, and that
+    /// mnemonic's public key (never the mnemonic).
+    keys: Mutex<HashMap<String, (SystemTime, bool, String)>>,
 }
 
 impl State {
@@ -76,6 +79,7 @@ impl State {
             mock_ran: Default::default(),
             mock_tbw: Mutex::new(crate::mock_mainsail::tbw_settings()),
             mock_names: Default::default(),
+            keys: Default::default(),
         }
     }
 
@@ -178,11 +182,10 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
         tool_version: conf_get(&conf, "version"),
         tool_branch: git_branch(&a.home.join(TOOL_DIR)),
         p2p_port: p2p,
-        secret: read_plain(&data_dir(a).join("validators.json")).and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["secrets"].as_array().is_some_and(|s| s.iter().any(|x| x.as_str().is_some_and(|x| !x.trim().is_empty())))),
         ..Default::default()
     };
     (n.peers_in, n.peers_out) = peers(p2p);
-    (n.disk_free, n.disk_total) = space(&a.home);
+    (n.disk_total, n.disk_free) = space(&a.home);
     let k = |s: &str| format!("{}/{s}", a.name);
 
     let pid_alive = read_plain(&a.home.join(".pm2/pm2.pid")).and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
@@ -200,26 +203,47 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     if let Some((h, e)) = h {
         (n.height, n.height_error) = (h, e);
     }
+    (n.secret, n.node_key) = node_key(st, a);
     let data = a.home.join(".local/share/mainsail");
     n.data_size = st.bg(k("size"), SIZE_EVERY, async move { tokio::task::spawn_blocking(move || dir_size(&data)).await.unwrap_or(0) });
 
-    (n.validator_name, n.validator_source) = match tbw.and_then(|t| t.config.as_ref()).map(|c| c.name.clone()).filter(|s| !s.is_empty()) {
-        Some(name) => (name, "ark-tbw".into()),
-        None if !page_name.is_empty() => (page_name, "page".into()),
-        None => (String::new(), String::new()),
+    let tbw_name = tbw.and_then(|t| t.config.as_ref()).map(|c| c.name.clone()).filter(|s| !s.is_empty());
+    (n.validator_name, n.validator_source) = match (&tbw_name, page_name.is_empty()) {
+        (Some(name), _) => (name.clone(), "ark-tbw".into()),
+        (None, false) => (page_name, "page".into()),
+        (None, true) => (String::new(), String::new()),
     };
     if let Some(api) = public_api(&n.network) {
         n.net_height = st.bg(format!("net/{}", n.network), NET_EVERY, async move { get(&format!("{api}/blockchain")).await.ok().and_then(|v| v["data"]["block"]["number"].as_u64()) }).flatten();
-        if !n.validator_name.is_empty() {
-            let name = n.validator_name.clone();
-            let r: Option<(Option<MsValidator>, String)> = st.bg(k(&format!("validator/{name}")), VALIDATOR_EVERY, async move {
-                match validator(api, &name).await {
-                    Ok(v) => (Some(v), String::new()),
+        // The node's own key says which validator it produces for; a name is the fallback.
+        let by_key = !n.node_key.is_empty();
+        let id = if by_key { n.node_key.clone() } else { n.validator_name.clone() };
+        if !id.is_empty() {
+            let r: Option<(Option<MsValidator>, String)> = st.bg(k(&format!("validator/{id}")), VALIDATOR_EVERY, async move {
+                let r = if by_key { validator_by_key(api, &id).await } else { validator(api, &id).await.map(Some) };
+                match r {
+                    Ok(v) => (v, String::new()),
                     Err(e) => (None, format!("{e:#}")),
                 }
             });
             if let Some((v, e)) = r {
-                (n.validator, n.validator_error) = (v, e);
+                if by_key {
+                    n.validator_source = "node".into();
+                    n.validator_name = v.as_ref().map(|v| if v.name.is_empty() { v.address.clone() } else { v.name.clone() }).unwrap_or_default();
+                    if v.is_none() && e.is_empty() {
+                        n.validator_error = "this node's mnemonic isn't registered to a validator".into();
+                    }
+                }
+                if let (Some(v), Some(t)) = (&v, &tbw_name)
+                    && !t.eq_ignore_ascii_case(&v.name)
+                    && !t.eq_ignore_ascii_case(&v.address)
+                {
+                    n.tbw_mismatch = format!("ark-tbw pays for {t}, but this node produces blocks for {}", if v.name.is_empty() { &v.address } else { &v.name });
+                }
+                n.validator = v;
+                if !e.is_empty() {
+                    n.validator_error = e;
+                }
             }
         }
     }
@@ -294,6 +318,67 @@ async fn rpc_height(port: u16) -> Result<u64> {
 async fn validator(api: &str, name: &str) -> Result<MsValidator> {
     let v = get(&format!("{api}/wallets/{name}")).await.map_err(|e| anyhow::anyhow!("{name}: {e:#}"))?;
     Ok(parse_validator(&v["data"]))
+}
+
+/// The wallet whose validator key this is, if any.
+async fn validator_by_key(api: &str, key: &str) -> Result<Option<MsValidator>> {
+    let v = get(&format!("{api}/wallets?attributes.validatorPublicKey={key}")).await?;
+    Ok(v["data"].as_array().and_then(|d| d.first()).map(parse_validator))
+}
+
+/// validators.json, as far as this page reads it: the mnemonics, wiped from memory when
+/// dropped (serde_json's own values would leave copies behind).
+#[derive(serde::Deserialize)]
+struct Validators {
+    #[serde(default)]
+    secrets: Vec<zeroize::Zeroizing<String>>,
+}
+
+/// Whether validators.json holds a mnemonic, and its BLS public key as the node derives it
+/// (`deriveChild(deriveMaster(mnemonicToSeed(mnemonic)), 0)`, EIP-2333): the public key
+/// finds the validator on chain. The file is read as root only when it changes; the
+/// mnemonic is never logged, kept or sent anywhere, and every buffer holding it is wiped.
+fn node_key(st: &State, a: &Account) -> (bool, String) {
+    let path = data_dir(a).join("validators.json");
+    let Some(mtime) = std::fs::symlink_metadata(&path).ok().filter(|m| m.file_type().is_file()).and_then(|m| m.modified().ok()) else {
+        st.keys.lock().unwrap().remove(&a.name);
+        return (false, String::new());
+    };
+    if let Some((t, has, k)) = st.keys.lock().unwrap().get(&a.name)
+        && *t == mtime
+    {
+        return (*has, k.clone());
+    }
+    let text = zeroize::Zeroizing::new(read_plain(&path).unwrap_or_default());
+    let v: Option<Validators> = serde_json::from_str(&text).ok();
+    let first = v.as_ref().and_then(|v| v.secrets.iter().find(|s| !s.trim().is_empty()));
+    let has = first.is_some();
+    let key = first.and_then(|m| bls_public_hex(m)).unwrap_or_default();
+    st.keys.lock().unwrap().insert(a.name.clone(), (mtime, has, key.clone()));
+    (has, key)
+}
+
+/// The words of a typed phrase, lowercase, single spaces, in a buffer wiped when dropped.
+fn join_words(phrase: &str) -> zeroize::Zeroizing<String> {
+    let mut out = zeroize::Zeroizing::new(String::with_capacity(phrase.len()));
+    for w in phrase.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.extend(w.chars().flat_map(char::to_lowercase));
+    }
+    out
+}
+
+/// The BLS public key (hex) of a validator mnemonic; None if it isn't a valid BIP39 phrase.
+/// Says nothing about the words on failure.
+pub fn bls_public_hex(mnemonic: &str) -> Option<String> {
+    let words = join_words(mnemonic);
+    let m = bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &words).ok()?;
+    let seed = zeroize::Zeroizing::new(m.to_seed_normalized(""));
+    let master = blst::min_pk::SecretKey::derive_master_eip2333(seed.as_ref()).ok()?;
+    let pk = master.derive_child_eip2333(0).sk_to_pk().compress();
+    Some(pk.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub fn parse_validator(d: &Value) -> MsValidator {
@@ -415,7 +500,10 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
     } else if !n.validator_error.is_empty() {
         add("warn", n.validator_error.clone());
     }
-    if n.disk_total > 0 && (n.disk_total - n.disk_free) * 100 / n.disk_total > 90 {
+    if !n.tbw_mismatch.is_empty() {
+        add("warn", n.tbw_mismatch.clone());
+    }
+    if n.disk_total > 0 && n.disk_total.saturating_sub(n.disk_free) * 100 / n.disk_total > 90 {
         add("warn", "the disk is over 90% full".into());
     }
     if let Some(t) = tbw {
@@ -765,9 +853,13 @@ job "$@" < /dev/null 2>&1; echo "{EXIT_MARK}$?""#
 /// Set the validator mnemonic: core-control reads it on stdin from a file only the account
 /// can read, in its own folder in /run (tmpfs), which the job deletes.
 pub async fn set_secret(st: &'static State, user: &str, phrase: &str) -> Result<String> {
-    let words: Vec<String> = phrase.split_whitespace().map(str::to_lowercase).collect();
-    if ![12, 24].contains(&words.len()) || words.iter().any(|w| !w.bytes().all(|b| b.is_ascii_lowercase())) {
+    let words = join_words(phrase);
+    let count = words.split(' ').filter(|w| !w.is_empty()).count();
+    if ![12, 24].contains(&count) || !words.bytes().all(|b| b.is_ascii_lowercase() || b == b' ') {
         bail!("the validator mnemonic is 12 or 24 words of letters");
+    }
+    if bls_public_hex(&words).is_none() {
+        bail!("that isn't a valid BIP39 mnemonic: check the words");
     }
     let args = vec!["secret-set".to_string()];
     if st.mock {
@@ -791,7 +883,7 @@ pub async fn set_secret(st: &'static State, user: &str, phrase: &str) -> Result<
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&f)?;
-        file.write_all(format!("{}\n", words.join(" ")).as_bytes())?;
+        file.write_all(zeroize::Zeroizing::new(format!("{}\n", words.as_str())).as_bytes())?;
         std::os::unix::fs::chown(&f, Some(a.uid), Some(a.gid))?;
     }
     st.forget(&a.name);
@@ -860,6 +952,141 @@ pub async fn dismiss_job(st: &State, user: &str) -> Result<String> {
     }
     let _ = std::fs::remove_file(job_log(st, user));
     Ok("Dismissed".into())
+}
+
+// ---------- logs ----------
+
+const LOG_SOURCES: &[&str] = &["mainsail", "errors", "ark-tbw"];
+/// The most read from a file in one go.
+const LOG_MAX: u64 = 1 << 20;
+
+/// Mainsail's pm2 logs (read as root, by offset; a link is refused) and ark-tbw's journal:
+/// the newest `lines` of each, or what came after `cursor`.
+pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, lines: u32) -> Result<(Vec<IceLogLine>, String)> {
+    let sources: Vec<&str> = LOG_SOURCES.iter().copied().filter(|s| sources.is_empty() || sources.iter().any(|x| x == s)).collect();
+    if st.mock {
+        return Ok(crate::mock_mainsail::logs(&sources, cursor, lines));
+    }
+    let a = account(user)?;
+    let lines = lines.clamp(1, 2000) as usize;
+    let mut cur: HashMap<&str, String> = HashMap::new();
+    for part in cursor.split('|').filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once(':').context("bad cursor")?;
+        if v.len() > 512 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-:".contains(&b)) {
+            bail!("bad cursor");
+        }
+        let k = ["o", "e", "j"].into_iter().find(|x| *x == k).context("bad cursor")?;
+        cur.insert(k, v.to_string());
+    }
+    let pos = |k: &str| cur.get(k).and_then(|v| v.split_once(':')).and_then(|(i, o)| Some((i.parse().ok()?, o.parse().ok()?)));
+    let mut out = vec![];
+    let mut next = vec![];
+    for (src, key, file) in [("mainsail", "o", "mainsail-out.log"), ("errors", "e", "mainsail-error.log")] {
+        if !sources.contains(&src) {
+            continue;
+        }
+        let path = a.home.join(".pm2/logs").join(file);
+        let (ls, (ino, off)) = tokio::task::spawn_blocking({
+            let p = pos(key);
+            move || read_tail(&path, p, lines)
+        })
+        .await?;
+        let mut last = 0;
+        for l in ls {
+            let (t, msg) = pm2_line(&l);
+            last = t.unwrap_or(last);
+            out.push(IceLogLine { t: last, role: src.into(), msg });
+        }
+        next.push(format!("{key}:{ino}:{off}"));
+    }
+    if sources.contains(&"ark-tbw") {
+        let mut c = std::process::Command::new("/usr/bin/journalctl");
+        c.args(["--no-pager", "-o", "json", "-n", &lines.to_string()]);
+        if let Some(j) = cur.get("j") {
+            c.arg(format!("--after-cursor={j}"));
+        }
+        if tbw_service(&a) == "user" {
+            c.args([format!("_SYSTEMD_USER_UNIT={TBW_UNIT}"), format!("_UID={}", a.uid)]);
+        } else {
+            c.arg(format!("_SYSTEMD_UNIT={TBW_UNIT}"));
+        }
+        let o = output(c, Duration::from_secs(15)).await?;
+        let mut last = cur.get("j").cloned().unwrap_or_default();
+        for l in String::from_utf8_lossy(&o.stdout).lines() {
+            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+            if let Some(c) = v["__CURSOR"].as_str() {
+                last = c.to_string();
+            }
+            let msg = match &v["MESSAGE"] {
+                Value::String(s) => s.clone(),
+                Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect::<Vec<_>>()).to_string(),
+                _ => continue,
+            };
+            let t = v["__REALTIME_TIMESTAMP"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) / 1000;
+            out.push(IceLogLine { t, role: "ark-tbw".into(), msg: strip_ansi(&msg) });
+        }
+        if !last.is_empty() {
+            next.push(format!("j:{last}"));
+        }
+    }
+    out.sort_by_key(|l| l.t);
+    Ok((out, next.join("|")))
+}
+
+/// Complete lines after `pos` (inode, offset), or the file's last `lines` when there's no
+/// position or the file was rotated; and the new position.
+fn read_tail(path: &Path, pos: Option<(u64, u64)>, lines: usize) -> (Vec<String>, (u64, u64)) {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let none = (vec![], pos.unwrap_or((0, 0)));
+    let Ok(mut f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path) else { return none };
+    let Ok(m) = f.metadata() else { return none };
+    if !m.is_file() {
+        return none;
+    }
+    let (ino, len) = (m.ino(), m.len());
+    let follow = pos.filter(|(i, off)| *i == ino && *off <= len).map(|p| p.1);
+    let start = follow.unwrap_or_else(|| len.saturating_sub(256 * 1024)).max(len.saturating_sub(LOG_MAX));
+    let mut buf = vec![];
+    if f.seek(SeekFrom::Start(start)).is_err() || f.take(LOG_MAX).read_to_end(&mut buf).is_err() {
+        return none;
+    }
+    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |p| p + 1);
+    let mut out: Vec<String> = String::from_utf8_lossy(&buf[..end]).lines().map(strip_ansi).collect();
+    if follow.is_none() {
+        if start > 0 && !out.is_empty() {
+            out.remove(0);
+        }
+        let skip = out.len().saturating_sub(lines);
+        out.drain(..skip);
+    }
+    (out, (ino, start + end as u64))
+}
+
+/// "[2026-12-11 05:01:51.942] INFO: …" -> its time (unix ms, UTC) and the rest.
+pub fn pm2_line(l: &str) -> (Option<i64>, String) {
+    let parse = || -> Option<(i64, &str)> {
+        let rest = l.strip_prefix('[')?;
+        let (ts, msg) = rest.split_once("] ")?;
+        let (date, time) = ts.split_once(' ')?;
+        let d: Vec<i64> = date.split('-').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        let (hms, ms) = time.split_once('.').unwrap_or((time, "0"));
+        let t: Vec<i64> = hms.split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        if d.len() != 3 || t.len() != 3 {
+            return None;
+        }
+        // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+        let (y, m, dd) = (d[0] - i64::from(d[1] <= 2), d[1], d[2]);
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + dd - 1;
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+        Some(((days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2]) * 1000 + ms.parse::<i64>().ok()?, msg))
+    };
+    match parse() {
+        Some((t, msg)) => (Some(t), msg.trim_start().to_string()),
+        None => (None, l.to_string()),
+    }
 }
 
 // ---------- ark-tbw ----------
@@ -1076,8 +1303,9 @@ pub async fn set_settings(st: &'static State, user: &str, s: &ArkTbwSettings) ->
 
 /// Write the validator wallet's passphrase into ark-tbw's secret file (as the account, 0600).
 pub async fn set_phrase(st: &State, user: &str, phrase: &str) -> Result<String> {
-    let words: Vec<String> = phrase.split_whitespace().map(str::to_lowercase).collect();
-    if ![12, 24].contains(&words.len()) || words.iter().any(|w| !w.bytes().all(|b| b.is_ascii_lowercase())) {
+    let words = join_words(phrase);
+    let count = words.split(' ').filter(|w| !w.is_empty()).count();
+    if ![12, 24].contains(&count) || !words.bytes().all(|b| b.is_ascii_lowercase() || b == b' ') {
         bail!("the wallet passphrase is 12 or 24 words of letters");
     }
     if st.mock {
@@ -1088,7 +1316,8 @@ pub async fn set_phrase(st: &State, user: &str, phrase: &str) -> Result<String> 
     let (cfg, _) = tbw_install(&a).with_context(|| format!("ark-tbw isn't installed for {}", a.name))?;
     let text = read_plain(&cfg).context("can't read ark-tbw's config")?;
     let path = tbw_secret_path(&cfg, &text)?;
-    write_as(&a, &path, &format!("# validator wallet passphrase (written by Server Manager)\npassphrase = {}\n", toml_str(&words.join(" ")))).await?;
+    let body = zeroize::Zeroizing::new(format!("# validator wallet passphrase (written by Server Manager)\npassphrase = {}\n", zeroize::Zeroizing::new(toml_str(&words)).as_str()));
+    write_as(&a, &path, &body).await?;
     st.forget(&a.name);
     Ok("Saved the passphrase: run Check, then reload or restart ark-tbw".into())
 }
@@ -1117,6 +1346,32 @@ mod tests {
         assert_eq!(bp_percent(5000), "50");
         assert_eq!(bp_percent(8550), "85.5");
         assert_eq!(bp_percent(1), "0.01");
+    }
+
+    #[test]
+    fn pm2_lines() {
+        let (t, m) = pm2_line("[2026-12-11 05:01:51.942] INFO:   [P2P] has downloaded 1 block");
+        assert_eq!(t, Some(1_796_965_311_942));
+        assert_eq!(m, "INFO:   [P2P] has downloaded 1 block");
+        assert_eq!(pm2_line("plain line"), (None, "plain line".to_string()));
+        let dir = std::env::temp_dir().join(format!("sm-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("out.log");
+        std::fs::write(&f, "a\nb\nc\npartial").unwrap();
+        let (l, p) = read_tail(&f, None, 2);
+        assert_eq!(l, ["b", "c"]);
+        std::fs::write(&f, "a\nb\nc\npartial line\nd\n").unwrap();
+        let (l, _) = read_tail(&f, Some(p), 10);
+        assert_eq!(l, ["partial line", "d"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bls_key() {
+        // The node's public test identity (packages/crypto-wif/test/identities.ts, wallet1).
+        let m = "goddess laugh coin share picture napkin sausage surprise busy soft sting nothing drastic stove drive magic border amount symbol child swing peace book brass";
+        assert_eq!(bls_public_hex(m).unwrap(), "84b19d74a9bcb9d9e6c59b6114499820fba555884403120149a0041b892136141cbe08d929c5a4dfa18b881467da5d68");
+        assert!(bls_public_hex("not a mnemonic").is_none());
     }
 
     #[test]
