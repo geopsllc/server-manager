@@ -147,9 +147,14 @@ if ! systemctl is-enabled -q server-manager-agent 2>/dev/null; then
   systemctl enable --now server-manager-agent server-manager-web
   echo "Installed and started."
 else
+  # No `printf | grep -q` here: grep stops reading at the first match, printf can then
+  # fail with a broken pipe, and under pipefail the match reads as a miss.
   restart=()
-  printf '%s\n' "${changed[@]:-}" | grep -qx 'server-manager-agent' && restart+=(server-manager-agent)
-  printf '%s\n' "${changed[@]:-}" | grep -qx 'server-manager-web' && restart+=(server-manager-web)
+  for u in server-manager-agent server-manager-web; do
+    for c in "${changed[@]:-}"; do
+      if [ "$c" = "$u" ]; then restart+=("$u"); break; fi
+    done
+  done
   if [ ${#restart[@]} -eq 0 ]; then
     echo "Already up to date; nothing restarted."
   else
