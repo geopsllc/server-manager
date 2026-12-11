@@ -454,10 +454,16 @@ pub async fn adopt(st: &'static State) {
     if st.mock.is_some() {
         return;
     }
-    let Ok(raw) = std::fs::read(&st.log) else { return };
-    let (title, log, exit) = parse_log(&String::from_utf8_lossy(&raw));
+    if !st.log.exists() {
+        return;
+    }
+    // Ask systemd first, then read the log: a job that has stopped has its whole log
+    // written. The other way round, a job that ends in between (the self-update's last
+    // step runs while this agent starts) reads as stopped with no exit code: failed.
     // Can't tell yet (systemd busy): follow it, the watcher decides.
     let running = unit_state().await != Some(false);
+    let Ok(raw) = std::fs::read(&st.log) else { return };
+    let (title, log, exit) = parse_log(&String::from_utf8_lossy(&raw));
     *st.job.lock().unwrap() = Some(SoftwareJob {
         title: if title.is_empty() { "Software update".into() } else { title },
         running,
