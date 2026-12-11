@@ -237,7 +237,7 @@
                 <dt>Finality</dt><dd title="A block is committed once more than two thirds of the round's 53 validators sign it, and can't be reverted">instant</dd>
                 <dt>First try</dt><dd class:warn-text={c.first_try / c.blocks < 0.7} title="Of the last {c.blocks} blocks, those the first proposer produced">{Math.round((c.first_try / c.blocks) * 100)}% · {c.missed} missed</dd>
                 <dt>Block time</dt><dd>{(c.block_time_ms / 1000).toFixed(1)} s</dd>
-                {#if c.in_round != null}<dt>This round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active}>{c.in_round ? `in it · produced ${c.produced} of the last ${c.blocks}` : 'not in it'}</dd>{/if}
+                {#if c.in_round != null}<dt>In round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active} title="Whether the validator is among this round's 53, and the blocks it produced of the last {c.blocks}">{c.in_round ? `yes · ${c.produced} of ${c.blocks} blocks` : 'no'}</dd>{/if}
               </dl>
             {:else}
               <p class="muted small">{c?.error ? `Couldn't read the network: ${c.error}` : 'Reading the network…'}</p>
@@ -275,7 +275,7 @@
                 <dt>Last block</dt><dd>{v.last_block != null ? `${num(v.last_block)} · ${lastBlock(n)}` : '—'}</dd>
                 <dt>Balance</dt><dd>{coin(v.balance)} TARK</dd>
                 <dt>Address</dt><dd class="mono small">{v.address}</dd>
-                <dt>BLS key</dt><dd class="mono small">{v.public_key}</dd>
+                <dt>BLS key</dt><dd class="mono small" title={v.public_key}>{v.public_key.length > 44 ? `${v.public_key.slice(0, 20)}…${v.public_key.slice(-20)}` : v.public_key}</dd>
               </dl>
             {:else if n.validator_name}
               <p class="muted small">{n.validator_error ? `Couldn't read ${n.validator_name}: ${n.validator_error}` : `Reading ${n.validator_name}…`}</p>

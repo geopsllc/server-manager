@@ -46,8 +46,21 @@
   const unitCls = (a: string) => (a === 'active' ? 'ok' : a === 'failed' ? 'bad' : a ? 'warn' : '');
   const perCls = (st: string) => (st === 'done' ? 'ok' : st === 'pending' ? 'warn' : 'plain');
   const payCls = (st: string) => (st === 'done' ? 'ok' : st === 'failed' ? 'bad' : st === 'pending' || st === 'sending' ? 'warn' : 'plain');
-  /** What the voters earned in a period: `owed` from ark-tbw 0.1.7 on, else the whole voter share. */
-  const owed = (p: { expected: string; owed?: string | null }) => p.owed ?? p.expected;
+  /** The voter share that your own voting wallets (the validator's, a keep address) earned
+   * in a period: ark-tbw books it to the keep, but it's a voter payout that stays with you.
+   * `expected − owed` (ark-tbw 0.1.7 on; 0 before). */
+  const own = (p: { expected: string; owed?: string | null } | undefined) => {
+    if (!p || p.owed == null) return 0n;
+    const d = BigInt(p.expected || '0') - BigInt(p.owed || '0');
+    return d > 0n ? d : 0n;
+  };
+  /** Paid to voters in a period, own wallets' shares included. */
+  const paidAll = (p: { expected: string; owed?: string | null; paid: string }) => (BigInt(p.paid || '0') + own(p)).toString();
+  const openPeriod = $derived(s?.periods.find((p) => p.status === 'open'));
+  /** Unpaid, with the open period's own-wallet shares moved from the keep to the voters. */
+  const unpaidVoters = $derived(s?.unpaid ? (BigInt(s.unpaid.voters || '0') + own(openPeriod)).toString() : '0');
+  const unpaidKeep = $derived(s?.unpaid ? (BigInt(s.unpaid.keep || '0') - own(openPeriod)).toString() : '0');
+  const sumOf = (xs: string[]) => xs.reduce((a, x) => a + BigInt(x || '0'), 0n).toString();
   /** Paid / expected, as a percentage. */
   function ratio(e: string, p: string): string {
     const E = BigInt(e || '0');
@@ -97,7 +110,7 @@
       {/if}
       {#each s.pending_terms as p}<dt>From {p.from_height.toLocaleString()}</dt><dd>{pct(p.share_bp)} to voters</dd>{/each}
       <dt>Next payout</dt><dd>{next()}</dd>
-      {#if s.unpaid}<dt>Unpaid</dt><dd>{coin(s.unpaid.voters)} {sym} to {s.voters} voter{s.voters === 1 ? '' : 's'} · keep {coin(s.unpaid.keep)}</dd>{/if}
+      {#if s.unpaid}<dt>Unpaid</dt><dd>{coin(unpaidVoters)} {sym} to {s.voters} voter{s.voters === 1 ? '' : 's'} · keep {coin(unpaidKeep)}</dd>{/if}
       {#if s.settling || s.in_flight}<dt>Now</dt><dd>{s.settling} payout{s.settling === 1 ? '' : 's'} confirming · {s.in_flight} transaction{s.in_flight === 1 ? '' : 's'} in flight</dd>{/if}
       {@render payRow()}
     </dl>
@@ -142,22 +155,22 @@
   <Card title="Payout periods" icon="refresh" span={4}>
     {@const open = s.periods.find((p) => p.status === 'open')}
     {@const closed = s.periods.filter((p) => p.status !== 'open').slice(0, 5)}
-    <div class="big num">{open ? coin(owed(open)) : '0'} <span class="unit">{sym} owed so far</span></div>
+    <div class="big num">{open ? coin(open.expected) : '0'} <span class="unit">{sym} owed so far</span></div>
     <dl>
       <dt>This period</dt><dd>{open ? `${open.blocks} block${open.blocks === 1 ? '' : 's'}${open.start ? ` since ${day(open.start)}` : ''}` : 'no blocks yet'}</dd>
-      <dt>Paid</dt><dd title="Paid ÷ owed over the periods below (carried-over balances included)">{closed.length ? ratio(closed.reduce((a, p) => a + BigInt(owed(p) || '0'), 0n).toString(), closed.reduce((a, p) => a + BigInt(p.paid || '0'), 0n).toString()) + ' of what was owed' : '—'}</dd>
+      <dt>Paid</dt><dd title="Paid ÷ owed over the periods below (carried-over balances included)">{closed.length ? ratio(sumOf(closed.map((p) => p.expected)), sumOf(closed.map(paidAll))) + ' of what was owed' : '—'}</dd>
     </dl>
     {#if closed.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r" title="What the voters earned (shares that go to the keep, such as the validator's own vote, aren't counted)">Owed</th><th class="r" title="Paid ÷ owed (carried-over balances included); hover a row for details">Paid</th></tr></thead>
+        <thead><tr><th>Start</th><th>Status</th><th class="r">Blocks</th><th class="r" title="The voters' share of the period's blocks">Owed</th><th class="r" title="Paid ÷ owed (carried-over balances included); hover a row for details">Paid</th></tr></thead>
         <tbody>
           {#each closed as p (p.from_height)}
-            <tr title={`Blocks ${p.from_height.toLocaleString()}–${p.to_height?.toLocaleString() ?? 'now'} · owed ${coin(owed(p), 4)}${p.owed != null && p.owed !== p.expected ? ` (of ${coin(p.expected, 4)}; the rest went to the keep)` : ''} · paid ${coin(p.paid, 4)} ${sym} to ${p.voters} voter${p.voters === 1 ? '' : 's'}${p.payout_id != null ? ` · payout #${p.payout_id}` : ''}`}>
+            <tr title={`Blocks ${p.from_height.toLocaleString()}–${p.to_height?.toLocaleString() ?? 'now'} · owed ${coin(p.expected, 4)} · paid ${coin(p.paid, 4)} ${sym} to ${p.voters} voter${p.voters === 1 ? '' : 's'}${own(p) > 0n ? ` + ${coin(own(p).toString(), 4)} earned by your own voting wallets (they keep it)` : ''}${p.payout_id != null ? ` · payout #${p.payout_id}` : ''}`}>
               <td>{p.start ? day(p.start) : '—'}</td>
               <td><span class="pill {perCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
               <td class="r">{p.blocks}</td>
-              <td class="r">{coin(owed(p), 2)}</td>
-              <td class="r">{p.status === 'open' ? '—' : ratio(owed(p), p.paid)}</td>
+              <td class="r">{coin(p.expected, 2)}</td>
+              <td class="r">{p.status === 'open' ? '—' : ratio(p.expected, paidAll(p))}</td>
             </tr>
           {/each}
         </tbody>
@@ -175,7 +188,7 @@
     </dl>
     {#if s.payouts.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r">Voters</th><th class="r">To voters</th></tr></thead>
+        <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r" title="Voters paid by transfer; your own voting wallets (the validator's, the keep address) keep their share without one">Voters</th><th class="r" title="The voters' share paid out, your own voting wallets' shares included">To voters</th></tr></thead>
         <tbody>
           {#each s.payouts as p (p.id)}
             <tr title={`${p.reason} · block ${p.height.toLocaleString()} · total ${coin(p.total, 4)} ${sym} · fees ${coin(p.fees, 4)}`}>
@@ -183,7 +196,7 @@
               <td class="faint">{ago(p.at)}</td>
               <td><span class="pill {payCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
               <td class="r">{p.voters}</td>
-              <td class="r">{coin(p.to_voters, 4)}</td>
+              <td class="r">{coin((BigInt(p.to_voters || '0') + own(s.periods.find((x) => x.payout_id === p.id))).toString(), 4)}</td>
             </tr>
           {/each}
         </tbody>
