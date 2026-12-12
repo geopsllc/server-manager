@@ -901,6 +901,8 @@ export interface IceNode {
   consensus_key: boolean;
   forger_config: boolean;
   signing_record: string;
+  /** The forger's unit: '' (not installed) | 'never-signed' (from a first start) | 'installed'. */
+  forger_service?: string;
   units: IceUnit[];
   chain: IceChain | null;
   chain_error: string;

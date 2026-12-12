@@ -351,7 +351,7 @@
               <p class="muted small">Not set up as a validator. Steps: create the consensus key, register in the IceRoot wallet (Validator tab) with both key files, then configure the forger with the validator's address and start it once.</p>
             {/if}
             <dl class="two">
-              {#if n.address}<dt>Address</dt><dd class="mono small addr">{n.address}</dd>{/if}
+              {#if n.address}<dt>Address</dt><dd class="mono small addr" title={n.address}>{n.address.length > 34 ? `${n.address.slice(0, 16)}…${n.address.slice(-14)}` : n.address}</dd>{/if}
               {#if forgerRole(n)}
                 <dt>Forger</dt><dd><span class="pill {unitCls(fu?.active)}">{fu ? fu.active : 'not running'}</span>{#if fu?.active === 'active'}<span class="faint"> · up {since(fu.since)}</span>{/if}</dd>
                 <dt>Signing record</dt><dd class:ok-text={n.signing_record === 'signed'}>{n.signing_record}</dd>
@@ -430,8 +430,8 @@
                   <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : 'Create the consensus key'} onclick={() => open('consensus', n)}>Consensus key…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['keys'])}>Show keys</button>
                   <button disabled={busy(n) || !n.consensus_key} title={n.consensus_key ? '' : 'Create the consensus key first'} onclick={() => open('configure', n)}>Configure forger…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger' : 'Once, for a validator that has never signed: installs the forger service with --never-signed'} onclick={() => open('first', n)}>First start…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'Once the signing record exists (after the first signature)' : 'Install or rewrite the forger service from the signing record'} onclick={() => open('enable', n)}>Enable forger…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none' || !!n.forger_service} title={n.forger_service === 'installed' ? 'The forger service is already installed' : n.signing_record !== 'none' ? 'A signing record exists: use Enable forger' : n.forger_service ? 'The forger service is installed: it writes the signing record at its first signature' : 'Once, for a validator that has never signed: installs the forger service with --never-signed'} onclick={() => open('first', n)}>First start…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none' || n.forger_service === 'installed'} title={n.signing_record === 'none' ? 'Once the signing record exists (after the first signature)' : n.forger_service === 'installed' ? 'The forger service is already installed' : n.forger_service === 'never-signed' ? 'Rewrite the forger service without --never-signed' : 'Install the forger service from the signing record'} onclick={() => open('enable', n)}>Enable forger…</button>
                   {#if relayRole(n)}
                     <button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>
                     <button disabled={busy(n)} title="Split hosts: let a forger on another host use this relay" onclick={() => open('allow', n)}>Allow a forger…</button>
@@ -524,7 +524,7 @@
   dl.two { margin-top: 8px; }
   dt { color: var(--muted); }
   dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  .addr { font-size: 11.5px; }
+  .addr { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .vhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .vhead strong { font-size: 15px; }
   .bar { margin-top: 10px; }

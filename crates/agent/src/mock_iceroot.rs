@@ -65,6 +65,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
             consensus_key: true,
             forger_config: true,
             signing_record: "signed".into(),
+            forger_service: "installed".into(),
             units: vec![unit("relay", t - 3 * 86400 - 4100), unit("forger", t - 2 * 86400 - 600)],
             chain: Some(IceChain {
                 height,

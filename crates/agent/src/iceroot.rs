@@ -325,6 +325,7 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
         consensus_key: std::fs::read_dir(&conf).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("consensus")),
         forger_config: conf.join("validators.json").exists(),
         signing_record: signing_record(&data_dir(a, n.name)),
+        forger_service: forger_service(a, n.name),
         forger_relays: forger_relays(&conf),
         tool: tool_version(a),
         ..Default::default()
@@ -661,6 +662,15 @@ pub(crate) fn dir_size(p: &Path) -> u64 {
         }
     }
     total
+}
+
+/// The forger's unit as root-control installed it: "", "never-signed" or "installed".
+fn forger_service(a: &Account, net: &str) -> String {
+    match std::fs::read_to_string(a.home.join(".config/systemd/user").join(unit_name(net, "forger"))) {
+        Ok(t) if t.contains("--never-signed") => "never-signed".into(),
+        Ok(_) => "installed".into(),
+        Err(_) => String::new(),
+    }
 }
 
 /// none | present | signed, like the tool's `status`.

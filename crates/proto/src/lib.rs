@@ -2205,6 +2205,9 @@ pub struct IceNode {
     pub forger_config: bool,
     /// none | present | signed
     pub signing_record: String,
+    /// The forger's systemd unit: "" (not installed) | "never-signed" (from a first start) | "installed".
+    #[serde(default)]
+    pub forger_service: String,
     pub units: Vec<IceUnit>,
     pub chain: Option<IceChain>,
     pub chain_error: String,
