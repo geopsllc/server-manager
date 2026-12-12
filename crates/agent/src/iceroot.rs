@@ -40,7 +40,6 @@ const COMMANDS: &[&str] = &[
     "consensus-key",
     "keys",
     "configure-forger",
-    "forger-first-start",
     "forger-enable",
     "status",
     "log-level",
@@ -53,7 +52,7 @@ const COMMANDS: &[&str] = &[
     "doctor",
     "doctor-ignore",
 ];
-const ROLES: &[&str] = &["relay", "forger", "forger-first"];
+const ROLES: &[&str] = &["relay", "forger"];
 const DOCTOR_EVERY: Duration = Duration::from_secs(600);
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
@@ -909,6 +908,9 @@ pub fn check_args(args: &[String]) -> Result<()> {
             _ => bail!("update takes check, self or core"),
         }
     }
+    if cmd == "forger-enable" && args[1..].iter().any(|a| a != "--never-signed" && a != "--force") {
+        bail!("forger-enable takes --never-signed and --force");
+    }
     if args.len() > 16 {
         bail!("too many arguments");
     }
@@ -1022,7 +1024,7 @@ pub fn title(args: &[String]) -> String {
         "consensus-key" => "Create the consensus key".into(),
         "keys" => "Keys".into(),
         "configure-forger" => "Configure the forger".into(),
-        "forger-first-start" => "First start of the forger".into(),
+        "forger-enable" if args.iter().any(|a| a == "--never-signed") => "First start of the forger".into(),
         "forger-enable" => "Enable the forger service".into(),
         "status" => "Status".into(),
         "log-level" => "Log level".into(),
@@ -1369,6 +1371,12 @@ mod tests {
         assert!(a(&["update", "self", "--force"]).is_err());
         assert!(a(&["update", "everything"]).is_err());
         assert!(a(&["upgrade"]).is_err());
+        assert!(a(&["forger-enable", "--never-signed"]).is_ok());
+        assert!(a(&["forger-enable", "--force"]).is_ok());
+        assert!(a(&["forger-enable", "--address"]).is_err());
+        assert!(a(&["forger-first-start"]).is_err());
+        assert_eq!(title(&["forger-enable".into(), "--never-signed".into()]), "First start of the forger");
+        assert_eq!(title(&["forger-enable".into()]), "Enable the forger service");
         assert!(a(&["tool-install"]).is_ok());
         assert!(a(&["tool-install", "install-relay"]).is_ok());
         assert!(a(&["tool-install", "rm"]).is_err());

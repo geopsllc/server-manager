@@ -14,7 +14,6 @@
     sources = [
       { id: 'relay', label: 'relay' },
       { id: 'forger', label: 'forger' },
-      { id: 'forger-first', label: 'first start' },
     ],
     selected,
     from = 'from the systemd journal',
@@ -118,7 +117,7 @@
         <div class="faint">{filter ? 'No line matches the filter.' : 'No log lines yet.'}</div>
       {/if}
       {#each shown as l}
-        <div class="line {cls(l.msg)}"><span class="t">{time(l.t)}</span><span class="role {l.role}">{l.role === 'forger-first' ? 'first' : l.role}</span><span class="msg">{l.msg}</span></div>
+        <div class="line {cls(l.msg)}"><span class="t">{time(l.t)}</span><span class="role {l.role}">{l.role}</span><span class="msg">{l.msg}</span></div>
       {/each}
     </div>
     <div class="foot faint">
@@ -142,14 +141,12 @@
   .chip.errors.on { border-color: color-mix(in srgb, var(--bad) 50%, transparent); background: color-mix(in srgb, var(--bad) 12%, transparent); }
   .chip.ark-tbw.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
   .role.ark-tbw { color: var(--ok); }
-  .chip.forger-first.on { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent); background: color-mix(in srgb, var(--warn) 12%, transparent); }
   .search { width: 180px; font-size: 12.5px; }
   .body { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); }
   .line { display: grid; grid-template-columns: auto 52px 1fr; gap: 10px; color: var(--muted); }
   .t { color: var(--faint); }
   .role { color: var(--accent); text-align: right; }
   .role.forger { color: var(--ok); }
-  .role.forger-first { color: var(--warn); }
   .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
   .line.bad .msg, .bad { color: var(--bad); }
   .line.warn .msg { color: var(--warn); }

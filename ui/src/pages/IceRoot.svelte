@@ -74,7 +74,7 @@
   const tbwBusy = (t: IceTbw) => !!ov?.jobs.some((j) => j.user === t.user && j.running);
   /** root-tbw on an account with no node here (a separate payout host). */
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
-  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood });
+  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood, signing_record: n.signing_record });
   const hasUpdate = (n: IceNode) => n.updates?.tool.state === 'update' || n.updates?.heartwood.state === 'update';
   /** Checked and nothing newer: the update button has nothing to do. */
   const current = (v: IceVersion | undefined) => !!v && v.state !== 'update' && !!v.installed && v.installed === v.available;
@@ -158,8 +158,8 @@
   /** The check id of a "WARN  host.resources  advice" line. */
   const warnId = (l: string) => (l.startsWith('WARN') ? (l.split(/\s+/)[1] ?? '') : '');
   const relayRole = (n: IceNode) => n.node_key || !!unitOf(n, 'relay');
-  const forgerRole = (n: IceNode) => n.forger_config || !!unitOf(n, 'forger') || !!unitOf(n, 'forger-first');
-  const forgerUnit = (n: IceNode) => unitOf(n, 'forger') ?? unitOf(n, 'forger-first');
+  const forgerRole = (n: IceNode) => n.forger_config || !!unitOf(n, 'forger');
+  const forgerUnit = (n: IceNode) => unitOf(n, 'forger');
   const shortKey = (k: string) => (k.length > 20 ? `${k.slice(0, 10)}…${k.slice(-8)}` : k);
 
   function health(n: IceNode): { cls: string; text: string } {
@@ -353,7 +353,7 @@
             <dl class="two">
               {#if n.address}<dt>Address</dt><dd class="mono small addr">{n.address}</dd>{/if}
               {#if forgerRole(n)}
-                <dt>Forger</dt><dd><span class="pill {unitCls(fu?.active)}">{fu ? `${fu.role === 'forger-first' ? 'first start: ' : ''}${fu.active}` : 'not running'}</span>{#if fu?.active === 'active'}<span class="faint"> · up {since(fu.since)}</span>{/if}</dd>
+                <dt>Forger</dt><dd><span class="pill {unitCls(fu?.active)}">{fu ? fu.active : 'not running'}</span>{#if fu?.active === 'active'}<span class="faint"> · up {since(fu.since)}</span>{/if}</dd>
                 <dt>Signing record</dt><dd class:ok-text={n.signing_record === 'signed'}>{n.signing_record}</dd>
                 {#if n.forger_relays.length}<dt>Relays</dt><dd class="mono small">{n.forger_relays.join(', ')}</dd>{/if}
               {/if}
@@ -430,8 +430,8 @@
                   <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : 'Create the consensus key'} onclick={() => open('consensus', n)}>Consensus key…</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['keys'])}>Show keys</button>
                   <button disabled={busy(n) || !n.consensus_key} title={n.consensus_key ? '' : 'Create the consensus key first'} onclick={() => open('configure', n)}>Configure forger…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger service' : 'Once, for a validator that has never signed'} onclick={() => open('first', n)}>First start…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'After the first start has signed' : 'Switch to the permanent forger service'} onclick={() => open('enable', n)}>Enable forger…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none'} title={n.signing_record !== 'none' ? 'A signing record exists: use Enable forger' : 'Once, for a validator that has never signed: installs the forger service with --never-signed'} onclick={() => open('first', n)}>First start…</button>
+                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none'} title={n.signing_record === 'none' ? 'Once the signing record exists (after the first signature)' : 'Install or rewrite the forger service from the signing record'} onclick={() => open('enable', n)}>Enable forger…</button>
                   {#if relayRole(n)}
                     <button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>
                     <button disabled={busy(n)} title="Split hosts: let a forger on another host use this relay" onclick={() => open('allow', n)}>Allow a forger…</button>

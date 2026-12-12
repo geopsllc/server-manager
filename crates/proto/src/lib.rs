@@ -2185,7 +2185,7 @@ pub struct IceStep {
 pub struct IceLogLine {
     /// Unix milliseconds.
     pub t: i64,
-    /// relay | forger | forger-first
+    /// relay | forger
     pub role: String,
     pub msg: String,
 }
@@ -2563,7 +2563,7 @@ pub struct IceVersion {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IceUnit {
-    /// relay | forger | forger-first
+    /// relay | forger
     pub role: String,
     pub unit: String,
     pub active: String,

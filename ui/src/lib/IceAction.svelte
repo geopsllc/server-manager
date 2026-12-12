@@ -9,6 +9,8 @@
     firewall: string;
     /** Heartwood's installed and newest release, from root-control's update check. */
     heartwood?: { installed: string; available: string } | null;
+    /** none | present | signed */
+    signing_record?: string;
   }
 </script>
 
@@ -61,6 +63,7 @@
   let relays = $state([{ ip: '', port: '17668', id: '' }]);
   // first start
   let neverSigned = $state(false);
+  let force = $state(false);
   // allow forger
   let forgerIp = $state('');
   // upgrade
@@ -124,9 +127,9 @@
       }
       case 'first':
         if (!neverSigned) return 'Confirm that this validator has never signed.';
-        return ['forger-first-start'];
+        return ['forger-enable', '--never-signed'];
       case 'enable':
-        return ['forger-enable'];
+        return node?.signing_record === 'present' ? (force ? ['forger-enable', '--force'] : 'Confirm that the signing record is right.') : ['forger-enable'];
       case 'allow':
         if (!ipOk(forgerIp)) return 'Enter the forger host\'s IP address.';
         return ['allow-forger', forgerIp.trim()];
@@ -274,13 +277,19 @@
         <p class="hint">The docs advise a private link, such as WireGuard, between the forger and its relays.</p>
       {/if}
     {:else if kind === 'first'}
-      <p class="muted">Runs <span class="mono">heartwood forger run --never-signed</span> once, as <span class="mono">heartwood-{node?.network}-forger-first.service</span>. It signs once the validator is seated and its slot comes. When the signing record shows <em>signed</em>, switch to the permanent service with "Enable forger service".</p>
+      <p class="muted">Runs <span class="mono">root-control forger-enable --never-signed</span>: installs <span class="mono">heartwood-{node?.network}-forger.service</span>, enabled at boot, for a validator with no signing record. The forger waits for a synced relay and signs once the validator holds a seat and its slot comes; that first signature writes the signing record. Nothing else to switch afterwards.</p>
       <label class="check danger-box">
         <input type="checkbox" bind:checked={neverSigned} />
         <span>This validator has never signed on this chain, and no other forger uses this consensus key. <span class="hint">Two forgers signing with one key, or a forger without its signing record, can sign twice and get the validator jailed.</span></span>
       </label>
     {:else if kind === 'enable'}
-      <p class="muted">Stops the first-start unit and installs <span class="mono">heartwood-{node?.network}-forger.service</span> with its passphrase file, enabled at boot. Use it once the signing record shows <em>signed</em>.</p>
+      <p class="muted">Runs <span class="mono">root-control forger-enable</span>: installs or rewrites <span class="mono">heartwood-{node?.network}-forger.service</span> from the signing record, enabled at boot (a unit from the first start loses its <span class="mono">--never-signed</span>), and restarts the forger.</p>
+      {#if node?.signing_record === 'present'}
+        <label class="check danger-box">
+          <input type="checkbox" bind:checked={force} />
+          <span>The signing record shows no signature yet, and I know it's this validator's. <span class="hint">Passes --force. If in doubt, wait for the first signature.</span></span>
+        </label>
+      {/if}
     {:else if kind === 'allow'}
       <p class="muted">Adds a forger on another host to this relay's allowed forgers, so it can connect. The relay restarts to pick it up.</p>
       <label>
@@ -364,7 +373,7 @@
     <div class="actions">
       {#if kind === 'install'}<button type="button" class="ghost left" disabled={busy || !user} onclick={check}>Check this host first</button>{/if}
       <button type="button" onclick={onclose} disabled={busy}>Cancel</button>
-      <button type="submit" class={danger ? 'danger' : 'primary'} disabled={busy || (kind === 'first' && !neverSigned) || (kind === 'install' && !user)}>{busy ? 'Starting…' : go}</button>
+      <button type="submit" class={danger ? 'danger' : 'primary'} disabled={busy || (kind === 'first' && !neverSigned) || (kind === 'enable' && node?.signing_record === 'present' && !force) || (kind === 'install' && !user)}>{busy ? 'Starting…' : go}</button>
     </div>
   </form>
 </div>

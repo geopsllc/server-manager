@@ -28,8 +28,8 @@ fn updates(st: &State, t: i64) -> IceUpdates {
         note: String::new(),
     };
     let tool = if ran(st, &["update", "self"]) { "0.1.1 (7c41d2e)" } else { "0.1.0 (0f96bed)" };
-    let hw = if ran(st, &["update", "core"]) { "v0.1.0-testnet.4" } else { "v0.1.0-testnet.3" };
-    IceUpdates { at: t - 300, tool: v(tool, "0.1.1 (7c41d2e)"), heartwood: v(hw, "v0.1.0-testnet.4"), error: String::new() }
+    let hw = if ran(st, &["update", "core"]) { "v0.1.0-testnet.7" } else { "v0.1.0-testnet.6" };
+    IceUpdates { at: t - 300, tool: v(tool, "0.1.1 (7c41d2e)"), heartwood: v(hw, "v0.1.0-testnet.7"), error: String::new() }
 }
 
 pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
@@ -154,16 +154,16 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
                 ("Downloading the release", "signature and hashes good"),
                 ("Stopping the forger", "stopped"),
                 ("Stopping the relay", "stopped"),
-                ("Replacing the binary", "v0.1.0-testnet.4"),
+                ("Replacing the binary", "v0.1.0-testnet.7"),
                 ("Starting the relay", "running"),
                 ("Waiting for sync", "synced"),
                 ("Starting the forger", "running"),
             ],
-            _ => vec![("Versions (testnet)", "    root-control  installed 0.1.0 (0f96bed)        available 0.1.1 (7c41d2e)        update available: root-control update self\n    heartwood     installed v0.1.0-testnet.3       available v0.1.0-testnet.4       update available: root-control update core")],
+            _ => vec![("Versions (testnet)", "    root-control  installed 0.1.0 (0f96bed)        available 0.1.1 (7c41d2e)        update available: root-control update self\n    heartwood     installed v0.1.0-testnet.6       available v0.1.0-testnet.7       update available: root-control update core")],
         },
         "install-relay" => vec![
             ("Checking the host", "x86-64, systemd 257, curl jq gpg tar present"),
-            ("Downloading v0.1.0-testnet.3", "SHA256SUMS signature good; archive hashes match"),
+            ("Downloading v0.1.0-testnet.7", "SHA256SUMS signature good; archive hashes match"),
             ("Installing the binary", "~/.local/bin/heartwood: features: none"),
             ("Publishing the config", "heartwood config publish --network testnet"),
             ("Writing the join bundle and seeds", "exceptions.json is {}; 3 seeds"),
@@ -173,14 +173,14 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         ],
         "install-forger-host" => vec![
             ("Checking the host", "x86-64, systemd 257"),
-            ("Downloading v0.1.0-testnet.3", "signature and hashes good"),
+            ("Downloading v0.1.0-testnet.7", "signature and hashes good"),
             ("Installing the binary", "features: none"),
             ("Publishing the config", "heartwood config publish --network testnet"),
         ],
         "consensus-key" => vec![("Creating the consensus key", "passphrase file 0600"), ("Checking the key", "consensus-1.key written, 0600")],
         "configure-forger" => vec![("Writing validators.json", "key id matches the registered consensus key"), ("Pointing the forger at its relays", "127.0.0.1:17668")],
-        "forger-first-start" => vec![("Checking the registration", "validator is registered"), ("Starting heartwood-testnet-forger-first.service", "running")],
-        "forger-enable" => vec![("Stopping the first-start unit", "stopped"), ("Installing the forger service", "heartwood-testnet-forger.service enabled")],
+        "forger-enable" if args.iter().any(|a| a == "--never-signed") => vec![("First start with --never-signed", "you assert this validator has never signed on testnet"), ("Forger service", "heartwood-testnet-forger.service enabled\n    it waits for a synced relay and signs once the validator holds a seat and its slot comes")],
+        "forger-enable" => vec![("Signing record", "has a height"), ("Forger service", "heartwood-testnet-forger.service enabled")],
         "doctor" => vec![("Running heartwood doctor", "ok   host.resources\nok   keys.perms\nok   peers.reachable\nSummary: 18 ok, 0 warn, 0 fail")],
         "check" => vec![("Checking the host", "all tools present"), ("Checking the network", "seeds reachable")],
         "start" | "stop" | "restart" => vec![("Relay", "done"), ("Forger", "done")],
@@ -243,12 +243,8 @@ pub fn logs(roles: &[&str], cursor: &str, lines: u32) -> (Vec<IceLogLine>, Strin
     };
     let mut out = vec![];
     for k in from..=end {
-        let role = match k % 6 {
-            0 => "forger",
-            3 if k % 12 == 3 => "forger-first",
-            _ => "relay",
-        };
-        if role == "forger-first" || !roles.contains(&role) {
+        let role = if k % 6 == 0 { "forger" } else { "relay" };
+        if !roles.contains(&role) {
             continue;
         }
         let h = 1 + (k * LINE_MS / 1000 - 1_796_000_000).max(0) / 8;
