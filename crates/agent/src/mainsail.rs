@@ -196,7 +196,10 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     n.pm2 = pid_alive;
     if pid_alive {
         let a2 = a.clone();
-        n.process = st.bg(k("pm2"), PM2_EVERY, async move { pm2_process(&a2).await }).flatten();
+        match st.bg(k("pm2"), PM2_EVERY, async move { pm2_process(&a2).await }) {
+            Some(p) => n.process = p,
+            None => n.checking = true,
+        }
     }
     let h: Option<(Option<u64>, String)> = st.bg(k("height"), Duration::from_secs(3), async move {
         match rpc_height(evm).await {
@@ -548,6 +551,7 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
         add("warn", "core-control isn't in ~/core-control".into());
     }
     match &n.process {
+        _ if n.checking => {}
         _ if !n.pm2 => add("fail", "pm2 isn't running for this account".into()),
         None => add("fail", "Mainsail isn't in pm2's list".into()),
         Some(p) if p.status != "online" => add("fail", format!("Mainsail is {} in pm2", p.status)),

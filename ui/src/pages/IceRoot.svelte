@@ -191,9 +191,6 @@
     </div>
     <div class="head-right">
       {#if ov?.job && tv.chip(ov.job)}<JobChip job={ov.job} onclick={() => tv.show()} />{/if}
-      {#if admin && ov?.nodes.length}
-        <button onclick={() => open('install', null)}>Add a node…</button>
-      {/if}
     </div>
   </div>
 

@@ -2295,6 +2295,9 @@ pub struct MsNode {
     pub pm2: bool,
     /// The `mainsail` pm2 process.
     pub process: Option<MsProcess>,
+    /// pm2 runs but its first list hasn't come back yet (just after the agent started).
+    #[serde(default)]
+    pub checking: bool,
     /// The local node's height (JSON-RPC), or why there's none.
     pub height: Option<u64>,
     pub height_error: String,

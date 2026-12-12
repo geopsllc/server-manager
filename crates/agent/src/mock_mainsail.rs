@@ -77,6 +77,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         tool_version: tool.split(' ').next().unwrap_or("").into(),
         tool_branch: "ark-ms-test".into(),
         pm2: true,
+        checking: false,
         process: Some(MsProcess { status: if stopped { "stopped" } else { "online" }.into(), pid: if stopped { 0 } else { 498_138 }, since: t - 8 * 3600, restarts: 2, memory: 1_957_081_088, cpu: 1.8, version: core.into() }),
         height: (!stopped).then_some(height),
         height_error: if stopped { "the node's JSON-RPC on port 4008 doesn't answer: Connection refused".into() } else { String::new() },

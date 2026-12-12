@@ -186,10 +186,13 @@
       <section class="node">
         <div class="node-head">
           <h2><Icon name="sail" size={17} /> {n.user} <span class="faint">· {n.network}{n.chain_id ? ` · chain ${n.chain_id}` : ''}</span></h2>
-          <span class="pill {h.cls}" title={problems(n).map((c) => c.text).join('\n')}>{h.text}</span>
+          {#if n.checking}<span class="pill">checking…</span>{:else}<span class="pill {h.cls}" title={problems(n).map((c) => c.text).join('\n')}>{h.text}</span>{/if}
           {#if !n.tool}<span class="pill warn">core-control not in ~/core-control</span>{/if}
           {#if jobOf(n.user)}{@render jobBtn(jobOf(n.user)!)}{/if}
         </div>
+        {#if n.checking}
+          <p class="muted">Loading…</p>
+        {:else}
 
         {#if n.updates && (n.updates.tool.state === 'update' || n.updates.core.state === 'update')}
           {@const u = n.updates}
@@ -353,6 +356,7 @@
             <p class="faint small foot">Installing, removing, system updates and a Node.js switch need sudo: run them as {n.user} in a terminal, e.g. <code>ccontrol system update</code>.</p>
           </Card>
         </div>
+        {/if}
       </section>
     {/each}
 

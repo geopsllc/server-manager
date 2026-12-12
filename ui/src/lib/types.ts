@@ -1075,6 +1075,8 @@ export interface MsNode {
   tool_branch: string;
   pm2: boolean;
   process: { status: string; pid: number; since: number; restarts: number; memory: number; cpu: number; version: string } | null;
+  /** pm2's first list hasn't come back yet. */
+  checking?: boolean;
   height: number | null;
   height_error: string;
   net_height: number | null;
