@@ -188,9 +188,6 @@
   <div class="page-head">
     <div>
       <h1>IceRoot</h1>
-      <p>
-        Heartwood nodes on this server{#if ov}{' · '}{ov.nodes.length || 'none'}{ov.nodes.length === 1 ? ' node' : ov.nodes.length ? ' nodes' : ''}{/if}
-      </p>
     </div>
     <div class="head-right">
       {#if ov?.job && tv.chip(ov.job)}<JobChip job={ov.job} onclick={() => tv.show()} />{/if}

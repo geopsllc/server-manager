@@ -152,7 +152,6 @@
   <div class="page-head">
     <div>
       <h1>Mainsail</h1>
-      <p>Mainsail nodes run by core-control{#if ov}{' · '}{ov.nodes.length || 'none'}{ov.nodes.length === 1 ? ' node' : ov.nodes.length ? ' nodes' : ''}{/if}</p>
     </div>
     <div class="head-right">
       {#if ov?.job && tv.chip(ov.job)}<JobChip job={ov.job} onclick={() => tv.show()} />{/if}
