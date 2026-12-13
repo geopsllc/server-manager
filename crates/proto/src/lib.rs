@@ -2012,6 +2012,10 @@ pub struct IceTbw {
     pub config: Option<IceTbwSettings>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// root-tbw's settings in ~/.root-tbw/config.toml that the page shows and changes (the
 /// share, interval and payout address are on-chain terms, set from the wallet).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2025,6 +2029,12 @@ pub struct IceTbwSettings {
     pub memo: String,
     /// "" = the rest of the pool stays with the validator account.
     pub keep_address: String,
+    /// [payout] sweep (root-tbw 0.1.4 on, default true): with a keep address and the validator
+    /// account as payout address, every payout also sends what the account holds beyond what
+    /// voters are still owed to the keep address.
+    #[serde(default = "yes")]
+    pub sweep: bool,
+    /// Extra minutes after the interval's last block is final (root-tbw 0.1.5 on; default 0).
     pub delay_minutes: u32,
     /// ROOT, as written in the file.
     pub min_amount: String,

@@ -987,6 +987,9 @@ export interface IceTbwSettings {
   enabled: boolean;
   memo: string;
   keep_address: string;
+  /** Sweep the validator account to the keep address on every payout (root-tbw 0.1.4+). */
+  sweep: boolean;
+  /** Extra minutes after the interval's last block is final (root-tbw 0.1.5+). */
   delay_minutes: number;
   min_amount: string;
   max_fee: string;

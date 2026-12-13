@@ -90,7 +90,7 @@
   {#if tbw.config}
     {@const c = tbw.config}
     <dl class="cfg">
-      <dt>Payouts</dt><dd>{c.enabled ? 'live' : 'shadow'} · phrase {c.phrase ? 'set' : 'not set'}{c.keep_address ? ' · keeps the rest' : ''} · delay {c.delay_minutes} min · fee ≤ {c.max_fee} ROOT</dd>
+      <dt>Payouts</dt><dd>{c.enabled ? 'live' : 'shadow'} · phrase {c.phrase ? 'set' : 'not set'}{c.keep_address ? (c.sweep ? ' · sweeps to keep' : ' · keeps the rest') : ''} · {c.delay_minutes ? `final + ${c.delay_minutes} min` : 'on finality'} · fee ≤ {c.max_fee} ROOT</dd>
       <dt>API</dt><dd class="mono small">{c.api}</dd>
     </dl>
   {/if}
@@ -100,7 +100,7 @@
       <button disabled={busy || !tbw.config} onclick={() => ondialog?.('settings')}>Settings…</button>
       <button disabled={busy || !tbw.config} title="The payout address's recovery phrase" onclick={() => ondialog?.('phrase')}>Recovery phrase…</button>
       <button disabled={busy} title="root-tbw check: config, API, terms and secret; changes nothing" onclick={() => run('check')}>Check</button>
-      <button disabled={busy || tbw.active !== 'active'} title="Check the ended intervals now (skips the delay)" onclick={() => run('settle-now')}>Settle now</button>
+      <button disabled={busy || tbw.active !== 'active'} title="Settle the ended intervals now (skips the extra wait, not finality)" onclick={() => run('settle-now')}>Settle now</button>
       <button disabled={busy} onclick={() => run('logs')}>Log</button>
       {#each svcBtns as a}<button class:danger={a === 'stop'} disabled={busy || !tbw.service} onclick={() => run(a)}>{a[0].toUpperCase() + a.slice(1)}</button>{/each}
     </div>

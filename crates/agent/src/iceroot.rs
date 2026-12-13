@@ -1540,6 +1540,9 @@ mod tests {
         let u = toml_set(&u, "payout", "keep_address", None);
         assert!(u.contains("# keep_address = \"tice1x\""));
         assert_eq!(toml_get(&u, "payout", "keep_address"), None);
+        assert_eq!(toml_get(&u, "payout", "sweep"), None);
+        let u = toml_set(&u, "payout", "sweep", Some("false"));
+        assert_eq!(toml_get(&u, "payout", "sweep").as_deref(), Some("false"));
         let u = toml_set(&u, "payout", "delay_minutes", Some("10"));
         assert!(u.contains("[payout]\ndelay_minutes = 10\n"));
         let u = toml_set(&u, "validator", "name", Some(&toml_str("frost")));
@@ -1839,7 +1842,8 @@ fn tbw_settings(cfg: &Path) -> Option<IceTbwSettings> {
         enabled: toml_get(&text, "payout", "enabled").is_none_or(|v| v == "true"),
         memo: g("payout", "memo"),
         keep_address: g("payout", "keep_address"),
-        delay_minutes: toml_get(&text, "payout", "delay_minutes").and_then(|v| v.parse().ok()).unwrap_or(5),
+        sweep: toml_get(&text, "payout", "sweep").is_none_or(|v| v == "true"),
+        delay_minutes: toml_get(&text, "payout", "delay_minutes").and_then(|v| v.parse().ok()).unwrap_or(0),
         min_amount: toml_get(&text, "payout", "min_amount").unwrap_or_else(|| "0".into()),
         max_fee: toml_get(&text, "payout", "max_fee").unwrap_or_else(|| "1".into()),
         phrase,
@@ -1904,6 +1908,7 @@ pub async fn set_settings(st: &State, user: &str, s: &IceTbwSettings) -> Result<
     t = toml_set(&t, "payout", "enabled", Some(if s.enabled { "true" } else { "false" }));
     t = toml_set(&t, "payout", "memo", Some(&toml_str(&s.memo)));
     t = toml_set(&t, "payout", "keep_address", (!s.keep_address.is_empty()).then(|| toml_str(&s.keep_address)).as_deref());
+    t = toml_set(&t, "payout", "sweep", Some(if s.sweep { "true" } else { "false" }));
     t = toml_set(&t, "payout", "delay_minutes", Some(&s.delay_minutes.to_string()));
     t = toml_set(&t, "payout", "min_amount", Some(&toml_str(&s.min_amount)));
     t = toml_set(&t, "payout", "max_fee", Some(&toml_str(&s.max_fee)));

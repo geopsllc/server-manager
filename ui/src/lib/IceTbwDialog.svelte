@@ -33,7 +33,7 @@
   let first = $state<HTMLElement>();
   onMount(() => first?.focus());
 
-  const init = untrack(() => ({ ...(settings ?? { api: '', name: validator, enabled: false, memo: '', keep_address: '', delay_minutes: 5, min_amount: '0', max_fee: '1', phrase: false }) }));
+  const init = untrack(() => ({ ...(settings ?? { api: '', name: validator, enabled: false, memo: '', keep_address: '', sweep: true, delay_minutes: 0, min_amount: '0', max_fee: '1', phrase: false }) }));
   // install
   let name = $state(init.name);
   let api = $state('');
@@ -137,8 +137,12 @@
       </div>
       <label>Payout memo <span class="hint">public, on every payout</span><input bind:value={f.memo} maxlength="255" /></label>
       <label>Keep address <span class="hint">empty: the rest of the pool stays with the validator account</span><input class="mono" bind:value={f.keep_address} placeholder="tice1…" spellcheck="false" /></label>
+      <label class="check" class:dim={!f.keep_address.trim()} title={f.keep_address.trim() ? '' : 'Needs a keep address'}>
+        <input type="checkbox" bind:checked={f.sweep} disabled={!f.keep_address.trim()} />
+        <span>Sweep the validator account to the keep address on every payout <span class="hint">everything beyond what voters are still owed; applies when the payout address is the validator account</span></span>
+      </label>
       <div class="row3">
-        <label>Delay (minutes)<input type="number" min="0" max="720" bind:value={delay} /></label>
+        <label title="Extra minutes after the interval's last block is final (default 0)">Extra wait (minutes)<input type="number" min="0" max="720" bind:value={delay} /></label>
         <label>Smallest payout (ROOT)<input class="mono" bind:value={f.min_amount} /></label>
         <label>Maximum fee (ROOT)<input class="mono" bind:value={f.max_fee} /></label>
       </div>
@@ -198,6 +202,7 @@
   .note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--bg-2); border: 1px solid var(--border); font-size: 12.5px; color: var(--muted); line-height: 1.6; }
   .note :global(svg) { color: var(--accent); flex: none; margin-top: 2px; }
   .check { flex-direction: row; align-items: flex-start; gap: 8px; color: var(--text); font-size: 13px; }
+  .check.dim { opacity: 0.5; }
   .check input { width: 15px; height: 15px; accent-color: var(--accent); flex: none; margin-top: 3px; }
   .danger-box { padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); line-height: 1.5; }
   .err { color: var(--bad); white-space: pre-wrap; }
