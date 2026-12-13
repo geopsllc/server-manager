@@ -201,6 +201,7 @@
   .foot { margin: 6px 0 0; }
   .tw { overflow-x: auto; }
   .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
-  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
+  .btns > button { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .btns button { font-size: 12px; padding: 4px 10px; }
 </style>

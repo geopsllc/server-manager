@@ -213,7 +213,8 @@
   .mini .r { text-align: right; }
   .k { font-size: 11px; padding: 1px 7px; }
   .tw { overflow-x: auto; }
-  .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
+  .btns > button { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .upd { cursor: pointer; font: inherit; font-size: 12px; }
   .upd:hover:not(:disabled) { filter: brightness(1.2); }
   .btns button { font-size: 12px; padding: 4px 10px; }
