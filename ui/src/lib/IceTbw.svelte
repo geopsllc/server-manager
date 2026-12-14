@@ -112,15 +112,15 @@
   <Card title="Forged blocks" icon="activity" span={4}>
     <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks processed</span></div>
     <dl>
-      {#if s.blocks.scanned_height != null}<dt>Scanned to</dt><dd>height {s.blocks.scanned_height.toLocaleString()}</dd>{/if}
-      {#if s.terms}<dt>This interval</dt><dd>{s.blocks.in_interval} block{s.blocks.in_interval === 1 ? '' : 's'} · pool {root(s.blocks.interval_payout)} ROOT · owed {root(((BigInt(s.blocks.interval_payout || '0') * BigInt(s.terms.share_bp)) / 10000n).toString())} ROOT</dd>{/if}
+      {#if s.blocks.since_height != null}<dt>Since</dt><dd>height {s.blocks.since_height.toLocaleString()}</dd>{/if}
+      {#if s.last_payout}<dt>Last payout</dt><dd>{s.last_payout.height != null ? `block ${s.last_payout.height.toLocaleString()} · ` : ''}{ago(s.last_payout.at)}</dd>{/if}
     </dl>
     {#if s.blocks.recent.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Height</th><th>When</th><th class="r">Reward</th><th class="r">Fees</th><th class="r">Payout</th></tr></thead>
+        <thead><tr><th>Height</th><th>When</th><th class="r" title="What the network credits the validator: the block reward minus the 10% donation cut, plus the unburned 10% of fees">Reward</th><th class="r">Voters</th><th class="r">Kept</th></tr></thead>
         <tbody>
           {#each s.blocks.recent as b (b.height)}
-            <tr><td class="mono">{b.height.toLocaleString()}</td><td class="faint">{ago(b.at)}</td><td class="r">{root(b.reward, 4)}</td><td class="r">{root(b.fee, 4)}</td><td class="r">{root(b.payout, 4)}</td></tr>
+            <tr title={`${b.share_bp != null ? `${pct(b.share_bp)} to voters · ` : ''}gross ${root(b.reward, 4)} ROOT${b.fee !== '0' ? ` · fees ${root(b.fee, 4)} ROOT` : ''}`}><td class="mono">{b.height.toLocaleString()}</td><td class="faint">{ago(b.at)}</td><td class="r">{root(b.payout, 4)}</td><td class="r">{b.voters != null ? root(b.voters, 4) : '—'}</td><td class="r">{b.kept != null ? root(b.kept, 4) : '—'}</td></tr>
           {/each}
         </tbody>
       </table></div>

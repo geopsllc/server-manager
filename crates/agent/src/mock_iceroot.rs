@@ -286,7 +286,7 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<IceTbw> {
     let recent: Vec<IceTbwBlock> = (0..5)
         .map(|i| {
             let at = t - (t % every) - i * every;
-            IceTbwBlock { height: height as i64 - (t % every / 8) - i * 53, at: ms(at), round: (height as i64 - i * 53) / 53, reward: amt(2.0), fee: amt(0.0125 + 0.003 * i as f64), payout: amt(2.0125 + 0.003 * i as f64) }
+            IceTbwBlock { height: height as i64 - (t % every / 8) - i * 53, at: ms(at), round: (height as i64 - i * 53) / 53, reward: amt(2.0), fee: amt(0.0125 + 0.003 * i as f64), payout: amt(1.8125 + 0.003 * i as f64), share_bp: Some(500), voters: Some(amt((1.8125 + 0.003 * i as f64) * 0.05)), kept: Some(amt((1.8125 + 0.003 * i as f64) * 0.95)) }
         })
         .collect();
     let in_interval = (t - start) / every;
@@ -351,10 +351,11 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<IceTbw> {
             settling: 1,
             short_or_late: 0,
             in_flight: 1,
-            blocks: IceTbwBlocks { count: 1_316, scanned_height: Some(height as i64), in_interval, interval_payout: amt(2.0125 * in_interval as f64), recent },
+            blocks: IceTbwBlocks { count: 1_316, scanned_height: Some(height as i64), since_height: Some(height as i64 - 1_316 * 53), in_interval, interval_payout: amt(2.0125 * in_interval as f64), recent },
             intervals,
             paid: IceTbwPaid { count: 38, total: amt(389.12), fees: amt(0.152), failed: 0, pending: 1 },
             payouts,
+            last_payout: Some(proto::IceTbwLastPayout { at: ms(start + 1_200), height: Some(height as i64 - (t - start - 1_200) / 8) }),
         }),
     })
 }

@@ -1009,10 +1009,11 @@ export interface IceTbwStatus {
   settling: number;
   short_or_late: number;
   in_flight: number;
-  blocks: { count: number; scanned_height: number | null; in_interval: number; interval_payout: string; recent: { height: number; at: number; round: number; reward: string; fee: string; payout: string }[] };
+  blocks: { count: number; scanned_height: number | null; since_height?: number | null; in_interval: number; interval_payout: string; recent: { height: number; at: number; round: number; reward: string; fee: string; payout: string; share_bp?: number; voters?: string | null; kept?: string | null }[] };
   intervals: { start: number; end: number; share_bp: number; days: number; status: string; pool: string; owed: string; expected: string; credited: string; voters: number; rounds: number; note: string | null }[];
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
   payouts: { id: number; at: number; mode: string; status: string; intervals: number[]; total: string; fees: string; voters: number }[];
+  last_payout?: { at: number; height: number | null } | null;
 }
 
 export interface IceVersion {

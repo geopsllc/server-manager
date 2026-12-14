@@ -2063,6 +2063,7 @@ pub struct IceTbwStatus {
     pub intervals: Vec<IceTbwInterval>,
     pub paid: IceTbwPaid,
     pub payouts: Vec<IceTbwPayout>,
+    pub last_payout: Option<IceTbwLastPayout>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2113,6 +2114,8 @@ pub struct IceTbwCheck {
 pub struct IceTbwBlocks {
     pub count: i64,
     pub scanned_height: Option<i64>,
+    /// The first height root-tbw scans from (0.1.6 and later).
+    pub since_height: Option<i64>,
     pub in_interval: i64,
     pub interval_payout: String,
     pub recent: Vec<IceTbwBlock>,
@@ -2126,7 +2129,20 @@ pub struct IceTbwBlock {
     pub round: i64,
     pub reward: String,
     pub fee: String,
+    /// What the network credits the validator: reward − donations + the unburned fee share.
     pub payout: String,
+    /// 0.1.6 and later: the share in force for the block, and its split of `payout`.
+    pub share_bp: Option<u32>,
+    pub voters: Option<String>,
+    pub kept: Option<String>,
+}
+
+/// The last live payout that went through (0.1.6 and later).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceTbwLastPayout {
+    pub at: i64,
+    pub height: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
