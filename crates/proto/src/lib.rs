@@ -2332,6 +2332,12 @@ pub struct MsNode {
     /// The network's height (public API).
     pub net_height: Option<u64>,
     pub p2p_port: u16,
+    /// The transaction pool API port: rc.10 peers check it answers from the internet too.
+    #[serde(default)]
+    pub txpool_port: u16,
+    /// "Couldn't find enough peers" lines in the last 10 minutes of Mainsail's log.
+    #[serde(default)]
+    pub peer_shortage: u32,
     pub peers_in: u32,
     pub peers_out: u32,
     /// validators.json holds a mnemonic (never read out).

@@ -83,6 +83,8 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         height_error: if stopped { "the node's JSON-RPC on port 4008 doesn't answer: Connection refused".into() } else { String::new() },
         net_height: Some(height + 1),
         p2p_port: 4000,
+        txpool_port: 4007,
+        peer_shortage: 0,
         peers_in: 14,
         peers_out: 9,
         secret,

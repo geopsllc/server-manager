@@ -38,6 +38,7 @@ const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 const TBW_EVERY: Duration = Duration::from_secs(30);
 /// Validators that produce blocks on Mainsail, until the network's config says (rc.10: 51).
 const ACTIVE: u32 = 53;
+const PEERLOG_EVERY: Duration = Duration::from_secs(60);
 /// How often the genesis height and round size are read again (a testnet reset changes both).
 const GENESIS_EVERY: Duration = Duration::from_secs(3600);
 
@@ -179,7 +180,8 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     let conf = read_plain(&a.home.join(TOOL_DIR).join("project.conf")).unwrap_or_default();
     let crypto: Value = read_plain(&data_dir(a).join("crypto.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let port = |k: &str, d: u16| conf_get(&conf, k).parse().unwrap_or(d);
-    let (p2p, evm) = (port("p2p", 4000), port("evm", 4008));
+    // project.conf: p2p_port="4000", txpool_port="4007", evm_port="4008".
+    let (p2p, txpool, evm) = (port("p2p_port", 4000), port("txpool_port", 4007), port("evm_port", 4008));
     let mut n = MsNode {
         user: a.name.clone(),
         network: crypto["network"]["name"].as_str().unwrap_or("testnet").to_string(),
@@ -188,11 +190,14 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
         tool_version: conf_get(&conf, "version"),
         tool_branch: git_branch(&a.home.join(TOOL_DIR)),
         p2p_port: p2p,
+        txpool_port: txpool,
         ..Default::default()
     };
     (n.peers_in, n.peers_out) = peers(p2p);
     (n.disk_total, n.disk_free) = space(&a.home);
     let k = |s: &str| format!("{}/{s}", a.name);
+    let out_log = a.home.join(".pm2/logs/mainsail-out.log");
+    n.peer_shortage = st.bg(k("peerlog"), PEERLOG_EVERY, async move { tokio::task::spawn_blocking(move || peer_shortage(&read_tail(&out_log, None, 2000).0)).await.unwrap_or(0) }).unwrap_or(0);
 
     let pid_alive = read_plain(&a.home.join(".pm2/pm2.pid")).and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(|p| Path::new(&format!("/proc/{p}")).exists());
     n.pm2 = pid_alive;
@@ -594,10 +599,14 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
         }
         // rc.10 peers check a peer's P2P port and ban inbound connections that don't last,
         // so a node whose port can't be reached from the internet ends up with no peers.
+        let ports = format!("ports {} (P2P) and {} (transaction pool API)", n.p2p_port, n.txpool_port);
         if n.peers_in + n.peers_out == 0 {
-            add("warn", format!("no peers: P2P port {} must be reachable from the internet (forward it on the router behind NAT)", n.p2p_port));
+            add("warn", format!("no peers: {ports} must be reachable from the internet (firewall, and the router behind NAT)"));
         } else if n.peers_in == 0 && n.process.as_ref().is_some_and(|p| p.since > 0 && now() - p.since > 900) {
-            add("warn", format!("no inbound peers: P2P port {} may not be reachable from the internet", n.p2p_port));
+            add("warn", format!("no inbound peers: {ports} may not be reachable from the internet"));
+        }
+        if n.peer_shortage >= 3 {
+            add("warn", format!("Mainsail couldn't find enough peers {} times in 10 min: peers drop it when {ports} aren't reachable from the internet", n.peer_shortage));
         }
     }
     if let Some(val) = &n.validator {
@@ -1181,6 +1190,15 @@ fn read_tail(path: &Path, pos: Option<(u64, u64)>, lines: usize) -> (Vec<String>
 }
 
 /// "[2026-12-11 05:01:51.942] INFO: …" -> its time (unix ms, UTC) and the rest.
+/// "Couldn't find enough peers" lines within 10 minutes of the log's newest line (the log's
+/// own clock, so the server's time zone doesn't matter).
+fn peer_shortage(lines: &[String]) -> u32 {
+    let parsed: Vec<(Option<i64>, String)> = lines.iter().map(|l| pm2_line(l)).collect();
+    let Some(last) = parsed.iter().rev().find_map(|p| p.0) else { return 0 };
+    let mut t = 0;
+    parsed.iter().filter(|(at, msg)| { t = at.unwrap_or(t); last - t <= 600_000 && msg.contains("find enough peers") }).count() as u32
+}
+
 pub fn pm2_line(l: &str) -> (Option<i64>, String) {
     let parse = || -> Option<(i64, &str)> {
         let rest = l.strip_prefix('[')?;
@@ -1504,6 +1522,9 @@ mod tests {
         assert_eq!(t, Some(1_796_965_311_942));
         assert_eq!(m, "INFO:   [P2P] has downloaded 1 block");
         assert_eq!(pm2_line("plain line"), (None, "plain line".to_string()));
+        let l = |t: &str, m: &str| format!("[2026-12-15 {t}.000] {m}");
+        let log = vec![l("10:00:00", "WARN: Couldn't find enough peers"), l("10:15:00", "WARN: Couldn't find enough peers"), "  continued".into(), l("10:16:00", "WARN: Couldn't find enough peers"), l("10:20:00", "INFO: ok")];
+        assert_eq!(peer_shortage(&log), 2);
         let dir = std::env::temp_dir().join(format!("sm-tail-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("out.log");

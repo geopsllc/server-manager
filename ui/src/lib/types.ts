@@ -1086,6 +1086,8 @@ export interface MsNode {
   height_error: string;
   net_height: number | null;
   p2p_port: number;
+  txpool_port?: number;
+  peer_shortage?: number;
   peers_in: number;
   peers_out: number;
   secret: boolean;
