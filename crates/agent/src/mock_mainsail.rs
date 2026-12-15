@@ -90,7 +90,8 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         tbw_mismatch: String::new(),
         consensus: Some(proto::MsConsensus {
             round: 38_946,
-            round_block: ((height % 53) + 1) as u32,
+            round_block: ((height % 51) + 1) as u32,
+            round_size: 51,
             blocks: 100,
             first_try: 87,
             missed: 13,
@@ -117,10 +118,10 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
             produced: 1303,
             last_block: Some(height - 40),
             last_block_at: Some((t - 320) * 1000),
-            active: 53,
+            active: 51,
         }),
         validator_error: String::new(),
-        updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: v(core, "0.0.1-rc.10"), at: t - 600, error: String::new() }),
+        updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: IceVersion { note: if core == "0.0.1-rc.9" { "testnet reset: new genesis".into() } else { String::new() }, ..v(core, "0.0.1-rc.10") }, at: t - 600, error: String::new() }),
         checks: vec![],
     };
     n.checks = if stopped {

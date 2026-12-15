@@ -2290,9 +2290,11 @@ pub struct MsOverview {
 /// (more than 2/3 of the round's validators sign it), so finality is the height itself.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MsConsensus {
-    /// The validator round (53 blocks each), and the newest block's place in it (1–53).
+    /// The validator round (`round_size` blocks each), and the newest block's place in it.
     pub round: u64,
     pub round_block: u32,
+    /// The network's roundValidators (53 before rc.10, 51 since); 0 = unknown.
+    pub round_size: u32,
     /// The blocks looked at (the newest ones), and how many took the first proposal.
     pub blocks: u32,
     pub first_try: u32,

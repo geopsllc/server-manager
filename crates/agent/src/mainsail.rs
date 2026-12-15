@@ -36,8 +36,10 @@ const CONSENSUS_BLOCKS: u32 = 100;
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 const TBW_EVERY: Duration = Duration::from_secs(30);
-/// Validators that produce blocks on Mainsail.
+/// Validators that produce blocks on Mainsail, until the network's config says (rc.10: 51).
 const ACTIVE: u32 = 53;
+/// How often the genesis height and round size are read again (a testnet reset changes both).
+const GENESIS_EVERY: Duration = Duration::from_secs(3600);
 
 /// The public API of a network, for its height and the validator.
 fn public_api(network: &str) -> Option<&'static str> {
@@ -238,7 +240,7 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
                     n.validator_source = "node".into();
                     n.validator_name = v.as_ref().map(|v| if v.name.is_empty() { v.address.clone() } else { v.name.clone() }).unwrap_or_default();
                     if v.is_none() && e.is_empty() {
-                        n.validator_error = "this node's mnemonic isn't registered to a validator".into();
+                        n.validator_error = "this node's key isn't registered to a validator: register its BLS key (with a proof of possession) to produce blocks".into();
                     }
                 }
                 if let (Some(v), Some(t)) = (&v, &tbw_name)
@@ -256,11 +258,17 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     }
     if let Some(api) = public_api(&n.network) {
         let key = format!("consensus/{}", n.network);
-        let genesis = st.cache.lock().unwrap().get(&format!("{key}/genesis")).and_then(|v| v.1.as_u64());
-        let raw: Option<(Option<u64>, ConsensusRaw)> = st.bg(key.clone(), CONSENSUS_EVERY, consensus_raw(api, genesis));
+        let gkey = format!("{key}/genesis");
+        let genesis = st.cache.lock().unwrap().get(&gkey).filter(|v| v.0.elapsed() < GENESIS_EVERY).and_then(|v| serde_json::from_value::<(u64, u32)>(v.1.clone()).ok());
+        let raw: Option<(Option<(u64, u32)>, ConsensusRaw)> = st.bg(key.clone(), CONSENSUS_EVERY, consensus_raw(api, genesis));
         if let Some((g, raw)) = raw {
-            if let Some(g) = g {
-                st.cache.lock().unwrap().insert(format!("{key}/genesis"), (Instant::now(), Value::from(g)));
+            if let Some(g) = g
+                && genesis != Some(g)
+            {
+                st.cache.lock().unwrap().insert(gkey, (Instant::now(), json!(g)));
+            }
+            if let (Some((_, size)), Some(v)) = (g, n.validator.as_mut()) {
+                v.active = size;
             }
             n.consensus = Some(consensus(&raw, n.validator.as_ref().map_or("", |v| v.address.as_str())));
         }
@@ -321,8 +329,15 @@ async fn curl(args: &[&str], body: Option<&str>) -> Result<Value> {
     Ok(v)
 }
 
+/// The public API queues and limits requests since rc.10: a 429 is retried once.
 async fn get(url: &str) -> Result<Value> {
-    curl(&[url], None).await
+    match curl(&[url], None).await {
+        Err(e) if format!("{e:#}").contains("429") || format!("{e:#}").to_lowercase().contains("too many") => {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            curl(&[url], None).await
+        }
+        r => r,
+    }
 }
 
 async fn rpc_height(port: u16) -> Result<u64> {
@@ -407,16 +422,25 @@ struct ConsensusRaw {
     blocks: Vec<(u64, u32, String, i64)>,
     round: u64,
     round_block: u32,
+    #[serde(default)]
+    round_size: u32,
     validators: Vec<String>,
     error: String,
 }
 
-async fn consensus_raw(api: &'static str, genesis: Option<u64>) -> (Option<u64>, ConsensusRaw) {
+/// The genesis height and the round size (roundValidators) of the network.
+async fn genesis_round(api: &str) -> Option<(u64, u32)> {
+    let g = get(&format!("{api}/blocks?limit=1&orderBy=number:asc")).await.ok()?["data"][0]["number"].as_u64()?;
+    let size = get(&format!("{api}/node/configuration")).await.ok().and_then(|v| v["data"]["constants"]["roundValidators"].as_u64()).map_or(ACTIVE, |n| n as u32);
+    Some((g, size))
+}
+
+async fn consensus_raw(api: &'static str, genesis: Option<(u64, u32)>) -> (Option<(u64, u32)>, ConsensusRaw) {
     let mut r = ConsensusRaw::default();
-    // The first block after genesis starts round 1 (53 blocks a round).
+    // The first block after genesis starts round 1 (roundValidators blocks a round).
     let genesis = match genesis {
         Some(g) => Some(g),
-        None => get(&format!("{api}/blocks?limit=1&orderBy=number:asc")).await.ok().and_then(|v| v["data"][0]["number"].as_u64()),
+        None => genesis_round(api).await,
     };
     match get(&format!("{api}/blocks?limit={CONSENSUS_BLOCKS}")).await {
         Ok(v) => {
@@ -434,11 +458,14 @@ async fn consensus_raw(api: &'static str, genesis: Option<u64>) -> (Option<u64>,
         }
         Err(e) => r.error = format!("{e:#}"),
     }
-    if let (Some(g), Some(&(h, ..))) = (genesis, r.blocks.first())
+    if let (Some((g, size)), Some(&(h, ..))) = (genesis, r.blocks.first())
         && h > g
+        && size > 0
     {
-        r.round = (h - g - 1) / 53 + 1;
-        r.round_block = ((h - g - 1) % 53 + 1) as u32;
+        r.round_size = size;
+        let size = size as u64;
+        r.round = (h - g - 1) / size + 1;
+        r.round_block = ((h - g - 1) % size + 1) as u32;
         if let Ok(v) = get(&format!("{api}/rounds/{}/validators", r.round)).await {
             r.validators = v["data"].as_array().map(|a| a.iter().filter_map(|x| x["address"].as_str().map(str::to_lowercase)).collect()).unwrap_or_default();
         }
@@ -450,7 +477,7 @@ async fn consensus_raw(api: &'static str, genesis: Option<u64>) -> (Option<u64>,
 fn consensus(raw: &ConsensusRaw, address: &str) -> MsConsensus {
     let b = &raw.blocks;
     let address = address.to_lowercase();
-    let mut c = MsConsensus { round: raw.round, round_block: raw.round_block, blocks: b.len() as u32, error: raw.error.clone(), ..Default::default() };
+    let mut c = MsConsensus { round: raw.round, round_block: raw.round_block, round_size: raw.round_size, blocks: b.len() as u32, error: raw.error.clone(), ..Default::default() };
     c.first_try = b.iter().filter(|x| x.1 == 0).count() as u32;
     c.missed = b.iter().map(|x| x.1).sum();
     if b.len() > 1 {
@@ -535,7 +562,9 @@ pub fn parse_updates(text: &str) -> MsUpdates {
             Some(_) if l.contains("remote (") => {
                 let st = after("status:");
                 let remote = w.iter().position(|x| x.ends_with("):")).and_then(|i| w.get(i + 1)).unwrap_or(&"").trim_start_matches('v').to_string();
-                u.core = IceVersion { installed: w.get(1).unwrap_or(&"").trim_start_matches('v').to_string(), available: remote, state: state(&st), note: String::new() };
+                // core-control 5.2: "status: stale (testnet reset: new genesis)".
+                let note = l.split_once("status:").and_then(|(_, r)| r.split_once('(')).and_then(|(_, r)| r.split_once(')')).map(|(n, _)| n.trim().to_string()).unwrap_or_default();
+                u.core = IceVersion { installed: w.get(1).unwrap_or(&"").trim_start_matches('v').to_string(), available: remote, state: state(&st), note };
             }
             _ => {}
         }
@@ -563,14 +592,18 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
             (Some(h), Some(t)) if t > h + 20 => add("warn", format!("{} blocks behind the network", t - h)),
             _ => {}
         }
+        // rc.10 peers check a peer's P2P port and ban inbound connections that don't last,
+        // so a node whose port can't be reached from the internet ends up with no peers.
         if n.peers_in + n.peers_out == 0 {
-            add("warn", "no peers".into());
+            add("warn", format!("no peers: P2P port {} must be reachable from the internet (forward it on the router behind NAT)", n.p2p_port));
+        } else if n.peers_in == 0 && n.process.as_ref().is_some_and(|p| p.since > 0 && now() - p.since > 900) {
+            add("warn", format!("no inbound peers: P2P port {} may not be reachable from the internet", n.p2p_port));
         }
     }
     if let Some(val) = &n.validator {
         let active = val.rank.is_some_and(|r| r <= val.active) && !val.resigned;
         if val.rank.is_none() {
-            add("warn", format!("{} isn't a validator", n.validator_name));
+            add("warn", format!("{} isn't a registered validator: register its BLS key (with a proof of possession) to produce blocks", n.validator_name));
         } else if val.resigned {
             add("warn", format!("{} has resigned", val.name));
         } else if active && !n.secret {
@@ -1430,6 +1463,8 @@ mod tests {
         assert_eq!(u.tool.installed, "5.1 (2942a11)");
         assert_eq!(u.tool.state, "update");
         assert_eq!((u.core.installed.as_str(), u.core.available.as_str(), u.core.state.as_str()), ("0.0.1-rc.9", "0.0.1-rc.10", "update"));
+        let u = parse_updates("mainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.10 status: stale (testnet reset: new genesis)");
+        assert_eq!((u.core.state.as_str(), u.core.note.as_str()), ("update", "testnet reset: new genesis"));
         let u = parse_updates("core-control v5.1 hash: 2942a11 status: current\nmainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.9 status: current");
         assert_eq!((u.tool.state.as_str(), u.core.state.as_str()), ("current", "current"));
     }
@@ -1451,13 +1486,15 @@ mod tests {
         let raw = ConsensusRaw {
             blocks: vec![(1060, 0, "0xaa".into(), 30_000), (1059, 2, "0xbb".into(), 21_000), (1058, 0, "0xaa".into(), 12_000)],
             round: 20,
-            round_block: 52,
+            round_block: 50,
+            round_size: 51,
             validators: vec!["0xaa".into(), "0xbb".into()],
             error: String::new(),
         };
         let c = consensus(&raw, "0xAA");
         assert_eq!((c.blocks, c.first_try, c.missed, c.block_time_ms, c.produced, c.in_round), (3, 2, 2, 9000, 2, Some(true)));
         assert_eq!(consensus(&raw, "0xcc").in_round, Some(false));
+        assert_eq!(consensus(&raw, "").round_size, 51);
         assert_eq!(consensus(&raw, "").in_round, None);
     }
 

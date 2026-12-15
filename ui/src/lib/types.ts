@@ -1061,6 +1061,7 @@ export interface MsOverview {
 export interface MsConsensus {
   round: number;
   round_block: number;
+  round_size?: number;
   blocks: number;
   first_try: number;
   missed: number;

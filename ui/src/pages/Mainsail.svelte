@@ -126,6 +126,11 @@
   const procCls = (s: string | undefined) => (s === 'online' ? 'ok' : s === 'errored' ? 'bad' : s ? 'warn' : 'bad');
   const behind = (n: MsNode) => (n.height != null && n.net_height != null ? Math.max(0, n.net_height - n.height) : null);
   const diskPct = (n: MsNode) => (n.disk_total ? Math.round(((n.disk_total - n.disk_free) / n.disk_total) * 100) : 0);
+  /** A testnet reset ("testnet reset: new genesis") wipes the chain data on update. */
+  const updAsk = (n: MsNode, ask: string) =>
+    n.updates?.core.note?.includes('reset')
+      ? `The Mainsail testnet was reset (${n.updates.core.note}). Updating deletes this node's chain data and syncs the new testnet from its snapshot. The validator key and .env are kept, but registrations don't carry over: the validator has to register its BLS key again (with a proof of possession) before it produces blocks.\n\n${ask}`
+      : ask;
   const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
   const verText = (v: IceVersion) => (v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.installed || '—');
   const current = (v: IceVersion | undefined) => !!v && v.state === 'current';
@@ -200,10 +205,11 @@
             <Icon name="updates" size={16} />
             <span class="upd">
               {#if u.core.state === 'update'}<span>Mainsail <span class="mono">{u.core.installed}</span> → <span class="mono">{u.core.available}</span></span>{/if}
+              {#if u.core.state === 'update' && u.core.note}<span class="warn-text wrap">{u.core.note[0].toUpperCase() + u.core.note.slice(1)}: the update replaces the chain data</span>{/if}
               {#if u.tool.state === 'update'}<span>core-control has newer commits</span>{/if}
             </span>
-            {#if u.tool.state === 'update'}<button class="primary sm" disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>{/if}
-            {#if u.core.state === 'update'}<button class="primary sm" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], `Update Mainsail to ${u.core.available}? core-control installs it and restarts Mainsail.`)}>Update Mainsail…</button>{/if}
+            {#if u.tool.state === 'update'}<button class="primary sm nw" disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>{/if}
+            {#if u.core.state === 'update'}<button class="primary sm nw" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], updAsk(n, `Update Mainsail to ${u.core.available}? core-control installs it and restarts Mainsail.`))}>Update Mainsail…</button>{/if}
           </div>
         {/if}
 
@@ -234,12 +240,12 @@
           <Card title="Consensus" icon="shield" span={3}>
             {@const c = n.consensus}
             {#if c && c.blocks}
-              <div class="big num">{num(c.round)} <span class="unit">round · block {c.round_block} of 53</span></div>
+              <div class="big num">{num(c.round)} <span class="unit">round · block {c.round_block}{c.round_size ? ` of ${c.round_size}` : ''}</span></div>
               <dl>
-                <dt>Finality</dt><dd title="A block is committed once more than two thirds of the round's 53 validators sign it, and can't be reverted">instant</dd>
+                <dt>Finality</dt><dd title="A block is committed once more than two thirds of the round's {c.round_size || 'active'} validators sign it, and can't be reverted">instant</dd>
                 <dt>First try</dt><dd class:warn-text={c.first_try / c.blocks < 0.7} title="Of the last {c.blocks} blocks, those the first proposer produced">{Math.round((c.first_try / c.blocks) * 100)}% · {c.missed} missed</dd>
                 <dt>Block time</dt><dd>{(c.block_time_ms / 1000).toFixed(1)} s</dd>
-                {#if c.in_round != null}<dt>In round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active} title="Whether the validator is among this round's 53, and the blocks it produced of the last {c.blocks}">{c.in_round ? `yes · ${c.produced} of ${c.blocks} blocks` : 'no'}</dd>{/if}
+                {#if c.in_round != null}<dt>In round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active} title="Whether the validator is among this round's {c.round_size || n.validator?.active}, and the blocks it produced of the last {c.blocks}">{c.in_round ? `yes · ${c.produced} of ${c.blocks} blocks` : 'no'}</dd>{/if}
               </dl>
             {:else}
               <p class="muted small">{c?.error ? `Couldn't read the network: ${c.error}` : 'Reading the network…'}</p>
@@ -347,7 +353,7 @@
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="btns2">
-                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.core) || oldTool(n)} title={oldTool(n) ? OLD : current(n.updates?.core) ? 'Mainsail is current' : 'ccontrol update core: the newest release, then a restart'} onclick={() => runJob(n.user, ['update', 'core'], 'Update Mainsail? core-control installs the newest release and restarts it.')}>Update Mainsail…</button>
+                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.core) || oldTool(n)} title={oldTool(n) ? OLD : current(n.updates?.core) ? 'Mainsail is current' : 'ccontrol update core: the newest release, then a restart'} onclick={() => runJob(n.user, ['update', 'core'], updAsk(n, 'Update Mainsail? core-control installs the newest release and restarts it.'))}>Update Mainsail…</button>
                   <button disabled={busy(n.user) || !n.tool || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'core-control is current' : 'git pull in ~/core-control'} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>
                   <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
                 </div>
@@ -447,6 +453,9 @@
   .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .upd { display: flex; flex-wrap: wrap; gap: 4px 16px; }
   .upd > span { white-space: nowrap; }
+  .upd { flex: 1; min-width: 0; }
+  .nw { white-space: nowrap; flex: none; }
+  .upd > span.wrap { white-space: normal; flex-basis: 100%; }
   .foot { margin: 12px 0 0; }
   code { font-family: var(--mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 5px; user-select: all; color: var(--text); }
   .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
