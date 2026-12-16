@@ -22,7 +22,7 @@
 
   async function load(check = false) {
     try {
-      const u = await api<SelfUpdate>(`/self-update${check ? '?check=1' : ''}`);
+      const u = await api<SelfUpdate>(`/self-update${check ? '?check=true' : ''}`);
       if (!first) first = u.release;
       else if (u.release && u.release !== first) location.reload();
       su = u;
