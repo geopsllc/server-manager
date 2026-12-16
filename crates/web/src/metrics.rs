@@ -23,7 +23,11 @@ const HISTORY: usize = 3600; // 1 hour at 1 s
 #[derive(Debug, Clone, Serialize)]
 pub struct SystemInfo {
     pub hostname: String,
+    /// PRETTY_NAME from /etc/os-release ("Ubuntu 22.04.5 LTS"), the exact release.
     pub os: String,
+    /// Server Manager's release tag ("v0.5.6", "nodes-v0.5.0-29"), or v + the crate version
+    /// for a source build.
+    pub version: String,
     pub kernel: String,
     pub arch: String,
     /// Cleaned-up model ("Intel Xeon E5-2643 v3"), without the clock speed.
@@ -115,12 +119,22 @@ pub struct Metrics {
     history: Arc<Mutex<VecDeque<Point>>>,
 }
 
+/// PRETTY_NAME from /etc/os-release, else sysinfo's name and version.
+fn os_name() -> String {
+    let pretty = std::fs::read_to_string("/etc/os-release").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim().trim_matches('"').to_string())));
+    pretty.filter(|p| !p.is_empty()).unwrap_or_else(|| match (System::name(), System::os_version()) {
+        (Some(n), Some(v)) => format!("{n} {v}"),
+        (n, _) => n.or_else(System::long_os_version).unwrap_or_default(),
+    })
+}
+
 impl Metrics {
     pub fn start() -> Self {
         let mut sys = System::new_all();
         let info = SystemInfo {
             hostname: System::host_name().unwrap_or_default(),
-            os: System::long_os_version().unwrap_or_else(|| System::name().unwrap_or_default()),
+            os: os_name(),
+            version: option_env!("SM_RELEASE").map(str::trim).filter(|r| !r.is_empty()).map(String::from).unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION"))),
             kernel: System::kernel_version().unwrap_or_default(),
             arch: System::cpu_arch(),
             cpu_model: sys.cpus().first().map(|c| clean_cpu_model(c.brand())).unwrap_or_default(),
