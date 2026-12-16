@@ -12,13 +12,15 @@ permissions:
 
 jobs:
   build:
+    # The oldest supported Ubuntu (22.04, glibc 2.35): binaries built on a newer one need its
+    # glibc and won't start on 22.04.
     strategy:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
