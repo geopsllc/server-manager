@@ -39,7 +39,7 @@ const TBW_EVERY: Duration = Duration::from_secs(30);
 /// Validators that produce blocks on Mainsail, until the network's config says (rc.10: 51).
 const ACTIVE: u32 = 53;
 const PEERLOG_EVERY: Duration = Duration::from_secs(60);
-/// How often the genesis height and round size are read again (a testnet reset changes both).
+/// How often the genesis height and round size are read again.
 const GENESIS_EVERY: Duration = Duration::from_secs(3600);
 
 /// The public API of a network, for its height and the validator.
@@ -567,9 +567,7 @@ pub fn parse_updates(text: &str) -> MsUpdates {
             Some(_) if l.contains("remote (") => {
                 let st = after("status:");
                 let remote = w.iter().position(|x| x.ends_with("):")).and_then(|i| w.get(i + 1)).unwrap_or(&"").trim_start_matches('v').to_string();
-                // core-control 5.2: "status: stale (testnet reset: new genesis)".
-                let note = l.split_once("status:").and_then(|(_, r)| r.split_once('(')).and_then(|(_, r)| r.split_once(')')).map(|(n, _)| n.trim().to_string()).unwrap_or_default();
-                u.core = IceVersion { installed: w.get(1).unwrap_or(&"").trim_start_matches('v').to_string(), available: remote, state: state(&st), note };
+                u.core = IceVersion { installed: w.get(1).unwrap_or(&"").trim_start_matches('v').to_string(), available: remote, state: state(&st), note: String::new() };
             }
             _ => {}
         }
@@ -1481,8 +1479,6 @@ mod tests {
         assert_eq!(u.tool.installed, "5.1 (2942a11)");
         assert_eq!(u.tool.state, "update");
         assert_eq!((u.core.installed.as_str(), u.core.available.as_str(), u.core.state.as_str()), ("0.0.1-rc.9", "0.0.1-rc.10", "update"));
-        let u = parse_updates("mainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.10 status: stale (testnet reset: new genesis)");
-        assert_eq!((u.core.state.as_str(), u.core.note.as_str()), ("update", "testnet reset: new genesis"));
         let u = parse_updates("core-control v5.1 hash: 2942a11 status: current\nmainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.9 status: current");
         assert_eq!((u.tool.state.as_str(), u.core.state.as_str()), ("current", "current"));
     }

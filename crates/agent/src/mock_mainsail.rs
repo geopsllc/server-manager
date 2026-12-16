@@ -123,7 +123,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
             active: 51,
         }),
         validator_error: String::new(),
-        updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: IceVersion { note: if core == "0.0.1-rc.9" { "testnet reset: new genesis".into() } else { String::new() }, ..v(core, "0.0.1-rc.10") }, at: t - 600, error: String::new() }),
+        updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: v(core, "0.0.1-rc.10"), at: t - 600, error: String::new() }),
         checks: vec![],
     };
     n.checks = if stopped {
