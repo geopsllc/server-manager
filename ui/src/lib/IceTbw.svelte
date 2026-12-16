@@ -50,6 +50,7 @@
     if (E === 0n) return '—';
     return `${(Number((BigInt(c || '0') * 10000n) / E) / 100).toFixed(2).replace(/\.00$/, '')}%`;
   }
+  const sumOf = (xs: string[]) => xs.reduce((a, x) => a + BigInt(x || '0'), 0n).toString();
   const until = (ms: number) => (ms > nowMs ? `in ${duration(Math.round((ms - nowMs) / 1000))}` : `${ago(ms)}`);
   const indexedAge = $derived(s?.indexed.at ? Math.max(0, nowMs - s.indexed.at) / 1000 : null);
 </script>
@@ -130,11 +131,18 @@
   </Card>
 
   <Card title="Intervals" icon="refresh" span={4}>
+    {@const owedNow = s.terms ? ((BigInt(s.blocks.interval_payout || '0') * BigInt(s.terms.share_bp)) / 10000n).toString() : '0'}
+    {@const done = s.intervals.slice(0, 5).filter((iv) => iv.status !== 'paying' && iv.status !== 'waiting')}
+    <div class="big num">{root(owedNow)} <span class="unit">ROOT owed so far</span></div>
+    <dl>
+      <dt>This interval</dt><dd>{s.terms ? `${s.blocks.in_interval} block${s.blocks.in_interval === 1 ? '' : 's'} since ${day(s.terms.interval_start)}` : 'no terms in force yet'}</dd>
+      <dt>Paid</dt><dd title="Credited ÷ expected over the finished intervals below, as the network counts them">{done.length ? ratio(sumOf(done.map((iv) => iv.expected)), sumOf(done.map((iv) => iv.credited))) + ' of what was owed' : '—'}</dd>
+    </dl>
     {#if s.intervals.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Start</th><th>Status</th><th class="r">Owed</th><th class="r">Paid</th><th class="r">Voters</th></tr></thead>
+        <thead><tr><th>Start</th><th>Status</th><th class="r" title="What the network expects the voters to get (the share of the interval's pool)">Owed</th><th class="r" title="Credited ÷ expected, as of root-tbw's last check; hover a row for the pool">Paid</th><th class="r">Voters</th></tr></thead>
         <tbody>
-          {#each s.intervals as iv (iv.start)}
+          {#each s.intervals.slice(0, 5) as iv (iv.start)}
             <tr title={`Pool ${root(iv.pool)} ROOT · expected ${root(iv.expected, 4)} · credited ${root(iv.credited, 4)} ROOT${iv.note ? `\n${iv.note}` : ''}`}>
               <td>{day(iv.start)}</td>
               <td><span class="pill {ivCls(iv.status)} k">{iv.status}</span></td>
@@ -145,7 +153,6 @@
           {/each}
         </tbody>
       </table></div>
-      <p class="faint small foot">The network's figures as of root-tbw's last check. Owed = expected; Paid = credited ÷ expected. Hover a row for the pool.</p>
     {:else}
       <p class="muted small">No interval has ended under these terms yet.</p>
     {/if}
@@ -159,16 +166,15 @@
     </dl>
     {#if s.payouts.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r">Voters</th><th class="r">Total</th><th class="r">Fees</th></tr></thead>
+        <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r">Voters</th><th class="r">Total</th></tr></thead>
         <tbody>
           {#each s.payouts as p (p.id)}
-            <tr>
+            <tr title={`fees ${root(p.fees, 4)} ROOT`}>
               <td class="mono">{p.id}</td>
               <td class="faint">{ago(p.at)}</td>
               <td><span class="pill {payCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
               <td class="r">{p.voters}</td>
               <td class="r">{root(p.total, 4)}</td>
-              <td class="r">{root(p.fees, 4)}</td>
             </tr>
           {/each}
         </tbody>
@@ -198,7 +204,6 @@
   .mini tr:last-child td { border-bottom-color: transparent; }
   .mini .r { text-align: right; }
   .k { font-size: 11px; padding: 1px 7px; }
-  .foot { margin: 6px 0 0; }
   .tw { overflow-x: auto; }
   .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
