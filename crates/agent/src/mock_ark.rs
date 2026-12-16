@@ -160,8 +160,6 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<C3Tbw> {
     Some(C3Tbw {
         user: "alice".into(),
         dir: "~/core3-tbw".into(),
-        commit: if ran(st, &["tbw", "update"]) { "f31c2a9".into() } else { "a7d02e4".into() },
-        behind: Some(!ran(st, &["tbw", "update"])),
         tbw: Some(up(!stopped, 1_204_510)),
         pay: Some(up(!stopped, 1_204_511)),
         config: Some(C3TbwConfig {
@@ -169,8 +167,8 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<C3Tbw> {
             delegate: "lighthouse".into(),
             message: "lighthouse - thanks for voting".into(),
             voter_share: "90".into(),
-            voter_cap: "0".into(),
-            voter_min: "0".into(),
+            voter_cap: "200000".into(),
+            voter_min: "10".into(),
             whitelist: false,
             blacklist: true,
             interval: 211,
@@ -198,7 +196,6 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
         ["secret-set"] => vec![("ccontrol secret set - (the passphrase comes on stdin)", "All Done!\nThe forger uses it once it restarts: restart the forger when it suits you.")],
         ["secret-clear"] => vec![("ccontrol secret clear", "All Done!")],
         ["start" | "restart" | "stop", _] => vec![("ccontrol", "All Done!")],
-        ["tbw", "update"] => vec![("git pull in /home/alice/core3-tbw", "Updating a7d02e4..f31c2a9\nFast-forward\npm2 runs the new code once tbw and pay restart.")],
         ["tbw", _] => vec![("pm2 tbw pay", "[PM2] Applying action on app [tbw](ids: [ 3 ])\n[PM2] [tbw](3) ✓\n[PM2] [pay](4) ✓")],
         _ => vec![("ccontrol", "All Done!")],
     }

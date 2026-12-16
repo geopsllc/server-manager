@@ -20,7 +20,7 @@
     now: number;
     admin?: boolean;
     busy?: boolean;
-    /** Run `tbw ACTION` (start, stop, restart, update) as a job. */
+    /** Run `tbw ACTION` (start, stop, restart) as a job. */
     run?: (action: string) => void;
     onlogs?: () => void;
   } = $props();
@@ -48,9 +48,11 @@
   const inInterval = $derived(s && c?.interval ? s.processed % c.interval : null);
   const blocksLeft = $derived(c?.interval && inInterval != null ? c.interval - inInterval : null);
   const keepPct = $derived(c ? c.keep.reduce((a, k) => a + (Number(k[0]) || 0), 0) : 0);
+  /** 200000 → 200k, 1500000 → 1.5M: keeps the Share line on one row. */
+  const kilo = (n: number) => n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${+(n / 1e3).toFixed(1)}k` : String(n);
   const options = $derived(
     c
-      ? [Number(c.voter_cap) ? `cap ${Number(c.voter_cap).toLocaleString()} ARK` : '', Number(c.voter_min) ? `min ${Number(c.voter_min).toLocaleString()} ARK` : '', c.whitelist ? 'whitelist' : '', c.blacklist && !c.whitelist ? 'blacklist' : '', c.donate ? `donates ${c.donate}% of the keep` : '', c.exchange ? 'exchange on' : ''].filter(Boolean)
+      ? [Number(c.voter_cap) ? `cap ${kilo(Number(c.voter_cap))}` : '', Number(c.voter_min) ? `min ${kilo(Number(c.voter_min))}` : '', c.whitelist ? 'whitelist' : '', c.blacklist && !c.whitelist ? 'blacklist' : '', c.donate ? `donate ${c.donate}%` : '', c.exchange ? 'exchange' : ''].filter(Boolean)
       : [],
   );
 </script>
@@ -59,8 +61,6 @@
   <Card title="Reward sharing" icon="users" span={6}>
     {#snippet extra()}
       <span class="faint small">{tbw.user} · {tbw.dir}</span>
-      {#if tbw.behind && admin && run}<button class="pill warn upd" disabled={busy} title="git pull in {tbw.dir}; tbw and pay run the new code once restarted" onclick={() => run('update')}>Update core3-tbw</button>
-      {:else if tbw.commit}<span class="pill {tbw.behind === false ? 'ok' : ''}" title={tbw.behind == null ? 'Not checked against GitHub yet' : tbw.behind ? 'GitHub has newer commits' : 'Same as GitHub'}>core3-tbw {tbw.commit}{tbw.behind === false ? ' · current' : ''}</span>{/if}
     {/snippet}
     <div class="vhead">
       <span class="pill {procCls(tbw.tbw)}" title="tbw.py: reads the validator's blocks and shares them out">tbw {tbw.tbw?.status ?? 'not in pm2'}</span>
@@ -72,7 +72,7 @@
     {#if tbw.error}<p class="bad-text small">{tbw.error}</p>{/if}
     <dl>
       {#if c}
-        <dt>Share</dt><dd>{c.voter_share}% of each reward to voters · keep {100 - share}% and the fees{options.length ? ` · ${options.join(' · ')}` : ''}</dd>
+        <dt>Share</dt><dd>{c.voter_share}% to voters · keep {100 - share}% + fees{options.length ? ` · ${options.join(' · ')}` : ''}</dd>
         <dt>Keep goes to</dt>
         <dd>
           {#each c.keep as [p, a], i}<span class="kp"><span class="mono small" title={a}>{short(a)}</span> {p}%{i === 0 ? ' + fees' : ''}</span>{/each}
@@ -186,7 +186,5 @@
   .tw { overflow-x: auto; }
   .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
   .btns > button { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .upd { cursor: pointer; font: inherit; font-size: 12px; }
-  .upd:hover:not(:disabled) { filter: brightness(1.2); }
   .btns button { font-size: 12px; padding: 4px 10px; }
 </style>

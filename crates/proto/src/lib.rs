@@ -2677,9 +2677,6 @@ pub struct ArkNode {
 pub struct C3Tbw {
     pub user: String,
     pub dir: String,
-    /// The clone's commit, and whether upstream has newer commits (None = not checked).
-    pub commit: String,
-    pub behind: Option<bool>,
     pub tbw: Option<MsProcess>,
     pub pay: Option<MsProcess>,
     pub config: Option<C3TbwConfig>,

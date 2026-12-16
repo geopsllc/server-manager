@@ -1226,8 +1226,6 @@ export interface ArkNode {
 export interface C3Tbw {
   user: string;
   dir: string;
-  commit: string;
-  behind: boolean | null;
   tbw: MsProcess | null;
   pay: MsProcess | null;
   config: C3TbwConfig | null;

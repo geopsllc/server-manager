@@ -97,7 +97,7 @@
     if (c === 'logs') return 'tail -n 100 ~/.pm2/logs/ark-relay-out.log ~/.pm2/logs/ark-forger-out.log';
     if (c === 'secret-set') return 'ccontrol secret set - < (the passphrase, on stdin)';
     if (c === 'secret-clear') return 'ccontrol secret clear';
-    if (c === 'tbw') return a1 === 'update' ? 'git -C ~/core3-tbw pull --ff-only' : `pm2 ${a1} tbw pay`;
+    if (c === 'tbw') return `pm2 ${a1} tbw pay`;
     return `ccontrol ${args.join(' ')}`.trim();
   }
 

@@ -33,7 +33,6 @@ const CONFIG_EVERY: Duration = Duration::from_secs(3600);
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 const TBW_EVERY: Duration = Duration::from_secs(30);
-const TBW_GIT_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The newest blocks the Consensus tile looks at.
 const CONSENSUS_BLOCKS: u64 = 100;
 /// ARK's forging validators and block time, until the node's configuration says.
@@ -873,9 +872,6 @@ fn tbw_all(st: &'static State, pm2: &HashMap<String, Option<HashMap<String, MsPr
         if t.config.is_none() {
             t.error = "core/config/config.ini is missing".into();
         }
-        t.commit = git_head(&dir);
-        let (a2, d2) = (a.clone(), dir.clone());
-        t.behind = st.bg(format!("{}/tbw-git", a.name), TBW_GIT_EVERY, async move { git_behind(&a2, &d2).await }).flatten();
         let (a2, db) = (a.clone(), dir.join("core/data/tbw.db"));
         let r: Option<(i64, Option<C3TbwStatus>, String)> = st.bg(format!("{}/tbw", a.name), TBW_EVERY, async move {
             let (s, e) = read_db(&a2, &db).await;
@@ -891,27 +887,6 @@ fn tbw_all(st: &'static State, pm2: &HashMap<String, Option<HashMap<String, MsPr
         out.push(t);
     }
     out
-}
-
-/// The clone's commit (short), read from .git.
-fn git_head(dir: &Path) -> String {
-    let head = read_plain(&dir.join(".git/HEAD")).unwrap_or_default();
-    let h = match head.trim().strip_prefix("ref: ") {
-        Some(r) => read_plain(&dir.join(".git").join(r)).or_else(|| read_plain(&dir.join(".git/packed-refs")).and_then(|p| p.lines().find(|l| l.ends_with(r)).map(|l| l.to_string()))).unwrap_or_default(),
-        None => head,
-    };
-    h.trim().chars().take(7).collect()
-}
-
-/// Whether upstream has commits the clone hasn't: `git fetch` then a count, as the account.
-async fn git_behind(a: &Account, dir: &Path) -> Option<bool> {
-    let d = dir.display().to_string();
-    let o = output(run_as(a, "/usr/bin/git", &["-C", &d, "fetch", "-q"]), Duration::from_secs(60)).await.ok()?;
-    if !o.status.success() {
-        return None;
-    }
-    let o = output(run_as(a, "/usr/bin/git", &["-C", &d, "rev-list", "--count", "HEAD..@{u}"]), Duration::from_secs(20)).await.ok()?;
-    String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok().map(|n| n > 0)
 }
 
 // ---------- jobs ----------
@@ -936,7 +911,7 @@ pub fn check_args(args: &[String]) -> Result<()> {
         ["start" | "restart" | "stop" | "status", "relay" | "forger" | "all"] => true,
         ["logs" | "secret-clear"] => true,
         ["update", "core" | "self" | "check"] => true,
-        ["tbw", "start" | "stop" | "restart" | "update"] => true,
+        ["tbw", "start" | "stop" | "restart"] => true,
         _ => false,
     };
     if !ok {
@@ -963,7 +938,6 @@ pub fn title(args: &[String]) -> String {
         ["update", "core"] => "Update Core".into(),
         ["update", "self"] => "Update core-control".into(),
         ["update", "check"] => "Check for updates".into(),
-        ["tbw", "update"] => "Update core3-tbw".into(),
         ["tbw", x] => format!("core3-tbw: {x}"),
         _ => args.join(" "),
     }
@@ -1087,10 +1061,6 @@ job() {{
     tbw)
       set -- $2 $SM_TBW_APPS
       case "$1" in
-        update)
-          echo "==> git pull in $SM_TBW_DIR"
-          git -C "$SM_TBW_DIR" pull --ff-only || return
-          echo "pm2 runs the new code once tbw and pay restart." ;;
         start)
           echo "==> pm2 start $2 $3"
           if pm2 describe "$2" >/dev/null 2>&1; then pm2 start "$2" "$3"; else ( cd "$SM_TBW_DIR/core" && pm2 start apps.json ); fi || return
