@@ -754,12 +754,14 @@ async fn software(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<J
 
 #[derive(Deserialize)]
 struct SelfUpdateQuery {
+    /// Check GitHub now: "1" or "true" (a plain bool here refused "1" with a 400, so Check
+    /// again kept showing the last background check).
     #[serde(default)]
-    check: bool,
+    check: Option<String>,
 }
 
 async fn self_update(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<SelfUpdateQuery>) -> ApiResult<Json<serde_json::Value>> {
-    match call(&app, Request::SelfUpdate { session: s.token, check: q.check }).await? {
+    match call(&app, Request::SelfUpdate { session: s.token, check: matches!(q.check.as_deref(), Some("1" | "true")) }).await? {
         AgentResp::SelfUpdate(o) => Ok(Json(json!(o))),
         _ => Err(unexpected()),
     }
