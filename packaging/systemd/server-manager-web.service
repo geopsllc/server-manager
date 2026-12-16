@@ -10,12 +10,13 @@ User=server-manager
 Group=server-manager
 EnvironmentFile=-/etc/server-manager/web.env
 # systemd reads the certificate and key as root and hands this service a private copy
-# (%d = credentials directory), so the key never needs to be readable by this user.
+# (in $CREDENTIALS_DIRECTORY), so the key never needs to be readable by this user. The
+# variable, not the %d specifier: systemd 249 (Ubuntu 22.04) rejects %d in ExecStart.
 # The LoadCredential= lines live in server-manager-web.service.d/tls.conf, written by
 # install.sh with the real paths behind /etc/server-manager/tls/{cert,key}.pem (which may
 # be symlinks to your own files, or the same combined PEM). server-manager-web-tls.path
 # restarts this service when those files change.
-ExecStart=/usr/lib/server-manager/server-manager-web --tls-cert %d/tls-cert --tls-key %d/tls-key
+ExecStart=/usr/lib/server-manager/server-manager-web --tls-cert ${CREDENTIALS_DIRECTORY}/tls-cert --tls-key ${CREDENTIALS_DIRECTORY}/tls-key
 Restart=on-failure
 RestartSec=2
 
