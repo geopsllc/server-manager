@@ -139,6 +139,9 @@ fn parse_jail_status(name: &str, s: &str) -> Jail {
     }
 }
 
+/// The journal reader of python3-systemd, which fail2ban's systemd backend imports.
+const PY_SYSTEMD: &str = "/usr/lib/python3/dist-packages/systemd/journal.py";
+
 pub fn installed() -> bool {
     Path::new(CLIENT).exists()
 }
@@ -514,7 +517,7 @@ pub async fn setup(st: &'static State, sw: &'static software::State) -> Result<S
             m.lock().unwrap().f2b.running = true;
             return Ok("fail2ban started".into());
         }
-        let r = software::start(sw, "Install fail2ban", vec![software::apt_get(&["install", "fail2ban"])]).await?;
+        let r = software::start(sw, "Install fail2ban", vec![software::apt_get(&["install", "fail2ban", "python3-systemd"])]).await?;
         m.lock().unwrap().install();
         return Ok(r);
     }
@@ -533,6 +536,13 @@ pub async fn setup(st: &'static State, sw: &'static software::State) -> Result<S
         if let Some(c) = &config {
             write_atomic(JAIL_FILE, &render_config(c))?;
         }
+        // Our jails read the journal (backend = systemd): fail2ban 0.11 (Ubuntu 22.04) needs
+        // python3-systemd for that and doesn't pull it in, so every jail would fail to start.
+        if !Path::new(PY_SYSTEMD).exists() {
+            let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+            let cmds = vec![software::apt_get(&["update"]), software::apt_get(&["install", "python3-systemd"]), v(&["systemctl", "enable", "fail2ban"]), v(&["systemctl", "restart", "fail2ban"])];
+            return software::start(sw, "Install python3-systemd for fail2ban", cmds).await;
+        }
         let out = Command::new("/usr/bin/systemctl").args(["enable", "--now", "fail2ban"]).output().await?;
         if !out.status.success() {
             bail!("starting fail2ban failed: {}", String::from_utf8_lossy(&out.stderr).trim());
@@ -544,7 +554,7 @@ pub async fn setup(st: &'static State, sw: &'static software::State) -> Result<S
     let filter = dir.join("fail2ban-filter.conf");
     std::fs::write(&filter, FILTER)?;
     let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut cmds = vec![software::apt_get(&["update"]), software::apt_get(&["install", "fail2ban"])];
+    let mut cmds = vec![software::apt_get(&["update"]), software::apt_get(&["install", "fail2ban", "python3-systemd"])];
     cmds.push(v(&["install", "-D", "-m", "0644", &filter.display().to_string(), FILTER_FILE]));
     if let Some(c) = &config {
         let jail = dir.join("fail2ban-jail.local");
