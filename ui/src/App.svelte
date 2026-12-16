@@ -58,9 +58,10 @@
     { id: 'vms', label: 'VMs', icon: 'vm' },
     { id: 'iceroot', label: 'IceRoot', icon: 'snow' },
     { id: 'mainsail', label: 'Mainsail', icon: 'sail' },
+    { id: 'ark', label: 'ARK', icon: 'ark' },
   ];
   /** Pages that start out of the menu until an admin shows them (Edit menu). */
-  const DEFAULT_HIDDEN = ['iceroot', 'mainsail'];
+  const DEFAULT_HIDDEN = ['iceroot', 'mainsail', 'ark'];
   let current = $derived(nav.find((n) => n.id === route) ?? nav[0]);
 
   // Sidebar layout, remembered in this browser.
@@ -327,6 +328,8 @@
         {#await import('./pages/IceRoot.svelte') then m}<m.default {me} />{/await}
       {:else if route === 'mainsail'}
         {#await import('./pages/Mainsail.svelte') then m}<m.default {me} />{/await}
+      {:else if route === 'ark'}
+        {#await import('./pages/Ark.svelte') then m}<m.default {me} />{/await}
       {:else if route === 'terminal'}
         <!-- kept mounted below, so shells survive switching pages -->
       {:else}

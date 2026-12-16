@@ -354,6 +354,26 @@ pub enum Request {
     },
     MsCancel { session: SessionToken, user: String },
     MsDismiss { session: SessionToken, user: String },
+    /// ARK Core v3 nodes (core-control) and core3-tbw on this server.
+    ArkOverview { session: SessionToken },
+    /// Run a core-control command (or core3-tbw's pm2 start/stop/restart) for an account, as a job.
+    ArkJob { session: SessionToken, user: String, args: Vec<String> },
+    /// Set the forging passphrase (`ccontrol secret set -`); Core isn't restarted.
+    ArkSecret { session: SessionToken, user: String, phrase: Secret },
+    /// The validator this page shows for an account when neither the node nor core3-tbw says.
+    ArkValidatorName { session: SessionToken, user: String, name: String },
+    /// Core's and core3-tbw's pm2 logs, newest `lines`, or what came after `cursor`.
+    ArkLogs {
+        session: SessionToken,
+        user: String,
+        /// relay | forger | errors | tbw | pay
+        sources: Vec<String>,
+        #[serde(default)]
+        cursor: String,
+        lines: u32,
+    },
+    ArkCancel { session: SessionToken, user: String },
+    ArkDismiss { session: SessionToken, user: String },
     /// Command line, open files, sockets and more for one process.
     /// `with`: the other processes of the same program, whose sockets are listed too.
     ProcessDetail {
@@ -450,6 +470,7 @@ pub enum Response {
     Processes(ProcOverview),
     IceOverview(IceOverview),
     MsOverview(MsOverview),
+    ArkOverview(ArkOverview),
     IceLogs { lines: Vec<IceLogLine>, cursor: String },
     ProcessDetail(ProcDetail),
     FsPlaces { places: Vec<FsPlace> },
@@ -2589,6 +2610,162 @@ pub struct ArkTbwPayout {
     #[serde(default)]
     pub own: Option<String>,
     pub fees: String,
+}
+
+// ---------- ARK Core v3 (core-control, core3-tbw) ----------
+
+/// ARK Core v3 nodes run by core-control under regular accounts, and core3-tbw.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArkOverview {
+    pub accounts: Vec<String>,
+    pub nodes: Vec<ArkNode>,
+    /// Jobs, running or last finished, one per account (`network` is "ark").
+    pub jobs: Vec<IceJob>,
+    pub tbw: Vec<C3Tbw>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ArkNode {
+    pub user: String,
+    /// mainnet | devnet, from core-control's project.conf.
+    pub network: String,
+    /// ~/core-control/ccontrol.sh exists, its version and branch.
+    pub tool: bool,
+    pub tool_version: String,
+    pub tool_branch: String,
+    /// Core's version (its package.json).
+    pub core_version: String,
+    pub pm2: bool,
+    /// The `ark-relay` and `ark-forger` pm2 processes.
+    pub relay: Option<MsProcess>,
+    pub forger: Option<MsProcess>,
+    #[serde(default)]
+    pub checking: bool,
+    /// The relay's height (its own API), whether it says it's synced, or why there's none.
+    pub height: Option<u64>,
+    pub synced: Option<bool>,
+    pub height_error: String,
+    /// The network's height (api.ark.io).
+    pub net_height: Option<u64>,
+    pub p2p_port: u16,
+    pub api_port: u16,
+    pub peers_in: u32,
+    pub peers_out: u32,
+    /// delegates.json holds a passphrase (never read out), and its public key.
+    pub secret: bool,
+    pub node_key: String,
+    /// Core's PostgreSQL database.
+    pub data_size: Option<u64>,
+    pub disk_free: u64,
+    pub disk_total: u64,
+    /// The validator shown, and how it was found: "node" | "core3-tbw" | "page" | "".
+    pub validator_name: String,
+    pub validator_source: String,
+    /// Amounts in arktoshi (8 decimals).
+    pub validator: Option<MsValidator>,
+    pub validator_error: String,
+    pub updates: Option<MsUpdates>,
+    /// core3-tbw pays for a different validator than this node forges for.
+    pub tbw_mismatch: String,
+    /// `missed` counts empty slots, `first_try` blocks forged in the slot right after the last.
+    pub consensus: Option<MsConsensus>,
+    pub checks: Vec<MsCheck>,
+}
+
+/// core3-tbw under one account: ~/core3-tbw, its pm2 processes `tbw` and `pay`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct C3Tbw {
+    pub user: String,
+    pub dir: String,
+    /// The clone's commit, and whether upstream has newer commits (None = not checked).
+    pub commit: String,
+    pub behind: Option<bool>,
+    pub tbw: Option<MsProcess>,
+    pub pay: Option<MsProcess>,
+    pub config: Option<C3TbwConfig>,
+    pub status: Option<C3TbwStatus>,
+    pub read_at: i64,
+    pub error: String,
+}
+
+/// config.ini, as far as the page shows it: the passphrases are never read out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct C3TbwConfig {
+    pub network: String,
+    pub delegate: String,
+    pub message: String,
+    /// Percent, as written ("90").
+    pub voter_share: String,
+    pub voter_cap: String,
+    pub voter_min: String,
+    pub whitelist: bool,
+    pub blacklist: bool,
+    /// Processed blocks between payouts.
+    pub interval: u64,
+    pub multi: bool,
+    /// The keep: (percent of the reward, address); the first one also gets the fees.
+    pub keep: Vec<(String, String)>,
+    pub donate: Option<String>,
+    pub exchange: bool,
+    pub start_block: u64,
+    pub passphrase: bool,
+}
+
+/// What tbw.db holds, read-only. Amounts are arktoshi strings, times unix ms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3TbwStatus {
+    /// Blocks stored and processed (shared out); the first and newest stored heights.
+    pub stored: i64,
+    pub processed: i64,
+    pub since_height: Option<i64>,
+    pub last_height: Option<i64>,
+    pub last_at: Option<i64>,
+    pub recent: Vec<C3Block>,
+    pub voters: i64,
+    pub voters_unpaid: i64,
+    pub unpaid: String,
+    pub paid: String,
+    pub keep_unpaid: String,
+    pub keep_paid: String,
+    pub top: Vec<C3Voter>,
+    /// Payments waiting for pay.py, and their total.
+    pub staged: i64,
+    pub staged_total: String,
+    /// Payout runs (transactions grouped by when they were sent), newest first.
+    pub runs: Vec<C3Run>,
+    pub run_count: i64,
+    pub tx_total: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3Block {
+    pub height: i64,
+    pub at: i64,
+    pub reward: String,
+    pub fee: String,
+    pub processed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3Voter {
+    pub address: String,
+    pub unpaid: String,
+    pub paid: String,
+    pub share: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3Run {
+    pub at: i64,
+    pub payments: i64,
+    pub txs: i64,
+    /// Everything sent, and the part of it paid to the keep addresses.
+    pub total: String,
+    pub kept: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

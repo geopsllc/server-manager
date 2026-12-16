@@ -6,6 +6,7 @@
 //! every privileged request is tied to a real PAM login.
 
 mod accounts;
+mod ark;
 mod auth;
 mod disks;
 mod docker;
@@ -23,6 +24,7 @@ mod mock_docker;
 mod mock_files;
 mod mock_iceroot;
 mod mock_mainsail;
+mod mock_ark;
 mod mock_incus;
 mod mock_procs;
 mod mounts;
@@ -95,6 +97,7 @@ pub struct Agent {
     procs: procs::State,
     iceroot: &'static iceroot::State,
     mainsail: &'static mainsail::State,
+    ark: &'static ark::State,
     files: &'static files::State,
     security: security::State,
     fail2ban: &'static fail2ban::State,
@@ -171,6 +174,7 @@ async fn main() -> Result<()> {
         procs: procs::State::new(args.mock),
         iceroot: Box::leak(Box::new(iceroot::State::new(args.mock, state_dir))),
         mainsail: Box::leak(Box::new(mainsail::State::new(args.mock, state_dir))),
+        ark: Box::leak(Box::new(ark::State::new(args.mock, state_dir))),
         files: Box::leak(Box::new(files::State::new(args.mock, state_dir))),
         security: security::State::new(),
         fail2ban: Box::leak(Box::new(fail2ban::State::new(args.mock, state_dir))),
@@ -1697,6 +1701,41 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         Request::MsDismiss { session, user } => {
             require!(agent, &session, Need::Admin);
             Ok(done(mainsail::dismiss_job(agent.mainsail, &user).await))
+        }
+        Request::ArkOverview { session } => {
+            require!(agent, &session, Need::Admin);
+            Ok(Response::ArkOverview(ark::overview(agent.ark).await))
+        }
+        Request::ArkJob { session, user, args } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, cmd = %args.join(" "), "ark job");
+            Ok(done(ark::start_job(agent.ark, &user, args).await))
+        }
+        Request::ArkSecret { session, user, phrase } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "ark forging passphrase");
+            let phrase = zeroize::Zeroizing::new(phrase.0);
+            Ok(done(ark::set_secret(agent.ark, &user, &phrase).await))
+        }
+        Request::ArkValidatorName { session, user, name } => {
+            require!(agent, &session, Need::Admin);
+            Ok(done(ark::set_name(agent.ark, &user, &name)))
+        }
+        Request::ArkLogs { session, user, sources, cursor, lines } => {
+            require!(agent, &session, Need::Admin);
+            Ok(match ark::logs(agent.ark, &user, &sources, &cursor, lines).await {
+                Ok((lines, cursor)) => Response::IceLogs { lines, cursor },
+                Err(e) => err(ErrorCode::Invalid, format!("{e:#}")),
+            })
+        }
+        Request::ArkCancel { session, user } => {
+            let s = require!(agent, &session, Need::Elevated);
+            info!(user = %s.username, account = %user, "ark job stopped");
+            Ok(done(ark::cancel_job(agent.ark, &user).await))
+        }
+        Request::ArkDismiss { session, user } => {
+            require!(agent, &session, Need::Admin);
+            Ok(done(ark::dismiss_job(agent.ark, &user).await))
         }
         Request::Processes { session } => {
             require!(agent, &session, Need::Admin);

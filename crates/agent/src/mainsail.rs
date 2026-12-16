@@ -132,7 +132,7 @@ fn nodes_here() -> Vec<Account> {
 }
 
 /// A `key="value"` line of a shell config.
-fn conf_get(text: &str, key: &str) -> String {
+pub(crate) fn conf_get(text: &str, key: &str) -> String {
     text.lines().find_map(|l| l.trim().strip_prefix(key).and_then(|r| r.strip_prefix('='))).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default()
 }
 
@@ -285,7 +285,7 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     n
 }
 
-fn git_branch(dir: &Path) -> String {
+pub(crate) fn git_branch(dir: &Path) -> String {
     read_plain(&dir.join(".git/HEAD")).and_then(|h| h.trim().strip_prefix("ref: refs/heads/").map(str::to_string)).unwrap_or_default()
 }
 
@@ -310,7 +310,7 @@ async fn pm2_process(a: &Account) -> Option<MsProcess> {
     })
 }
 
-async fn curl(args: &[&str], body: Option<&str>) -> Result<Value> {
+pub(crate) async fn curl(args: &[&str], body: Option<&str>) -> Result<Value> {
     use tokio::io::AsyncWriteExt;
     let mut c = std::process::Command::new("/usr/bin/curl");
     c.args(["-sS", "--max-time", "5", "-A", "server-manager", "-w", "\n%{http_code}"]).args(args);
@@ -547,7 +547,7 @@ async fn updates(st: &'static State, a: &Account) -> Option<MsUpdates> {
     })
 }
 
-fn unit_running_sync(unit: &str) -> bool {
+pub(crate) fn unit_running_sync(unit: &str) -> bool {
     std::process::Command::new("/usr/bin/systemctl").args(["is-active", "--quiet", unit]).status().is_ok_and(|s| s.success())
 }
 
@@ -1159,7 +1159,7 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
 
 /// Complete lines after `pos` (inode, offset), or the file's last `lines` when there's no
 /// position or the file was rotated; and the new position.
-fn read_tail(path: &Path, pos: Option<(u64, u64)>, lines: usize) -> (Vec<String>, (u64, u64)) {
+pub(crate) fn read_tail(path: &Path, pos: Option<(u64, u64)>, lines: usize) -> (Vec<String>, (u64, u64)) {
     use std::io::{Read, Seek, SeekFrom};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let none = (vec![], pos.unwrap_or((0, 0)));

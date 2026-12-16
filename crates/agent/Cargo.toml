@@ -29,5 +29,8 @@ libc = "0.2"
 blst = { version = "0.3", features = ["portable"] }
 bip39 = { version = "2", features = ["zeroize"] }
 zeroize = { version = "1", features = ["serde"] }
+# ARK Core v3: the forging passphrase's public key (secp256k1 of its sha256), to find the validator.
+k256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+sha2 = "0.10"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 

@@ -165,6 +165,13 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/mainsail/logs", get(ms_logs))
         .route("/api/mainsail/cancel", post(ms_cancel))
         .route("/api/mainsail/dismiss", post(ms_dismiss))
+        .route("/api/ark", get(ark_overview))
+        .route("/api/ark/job", post(ark_job))
+        .route("/api/ark/secret", post(ark_secret))
+        .route("/api/ark/validator", post(ark_validator))
+        .route("/api/ark/logs", get(ark_logs))
+        .route("/api/ark/cancel", post(ark_cancel))
+        .route("/api/ark/dismiss", post(ark_dismiss))
         .route("/api/processes/{pid}", get(process_detail))
         .route("/api/processes/{pid}/signal", post(process_signal))
         .route("/api/processes/unit/signal", post(unit_signal))
@@ -1615,6 +1622,41 @@ async fn ice_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResu
         AgentResp::IceOverview(o) => Ok(Json(json!(o))),
         _ => Err(unexpected()),
     }
+}
+
+async fn ark_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {
+    match call(&app, Request::ArkOverview { session: s.token }).await? {
+        AgentResp::ArkOverview(o) => Ok(Json(json!(o))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn ark_job(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsJobBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::ArkJob { session: s.token, user: b.user, args: b.args }).await
+}
+
+async fn ark_secret(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsPhraseBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::ArkSecret { session: s.token, user: b.user, phrase: b.phrase }).await
+}
+
+async fn ark_validator(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsNameBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::ArkValidatorName { session: s.token, user: b.user, name: b.name }).await
+}
+
+async fn ark_logs(State(app): State<Arc<App>>, Authed(s): Authed, Query(q): Query<MsLogsQuery>) -> ApiResult<Json<serde_json::Value>> {
+    let sources = q.sources.split(',').map(str::trim).filter(|r| !r.is_empty()).map(String::from).take(8).collect();
+    match call(&app, Request::ArkLogs { session: s.token, user: q.user, sources, cursor: q.cursor, lines: q.lines.unwrap_or(300) }).await? {
+        AgentResp::IceLogs { lines, cursor } => Ok(Json(json!({ "lines": lines, "cursor": cursor }))),
+        _ => Err(unexpected()),
+    }
+}
+
+async fn ark_cancel(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsUserBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::ArkCancel { session: s.token, user: b.user }).await
+}
+
+async fn ark_dismiss(State(app): State<Arc<App>>, Authed(s): Authed, Json(b): Json<MsUserBody>) -> ApiResult<Json<serde_json::Value>> {
+    done(&app, Request::ArkDismiss { session: s.token, user: b.user }).await
 }
 
 async fn ms_overview(State(app): State<Arc<App>>, Authed(s): Authed) -> ApiResult<Json<serde_json::Value>> {

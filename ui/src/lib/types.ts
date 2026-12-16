@@ -1176,3 +1176,107 @@ export interface ArkTbwStatus {
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
   payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; own?: string | null; fees: string }[];
 }
+
+// ---------- ARK Core v3 (core-control, core3-tbw) ----------
+
+export interface ArkOverview {
+  accounts: string[];
+  nodes: ArkNode[];
+  jobs: IceJob[];
+  tbw: C3Tbw[];
+}
+
+export interface ArkNode {
+  user: string;
+  network: string;
+  tool: boolean;
+  tool_version: string;
+  tool_branch: string;
+  core_version: string;
+  pm2: boolean;
+  relay: MsProcess | null;
+  forger: MsProcess | null;
+  checking: boolean;
+  height: number | null;
+  synced: boolean | null;
+  height_error: string;
+  net_height: number | null;
+  p2p_port: number;
+  api_port: number;
+  peers_in: number;
+  peers_out: number;
+  secret: boolean;
+  node_key: string;
+  data_size: number | null;
+  disk_free: number;
+  disk_total: number;
+  validator_name: string;
+  /** node | core3-tbw | page | '' */
+  validator_source: string;
+  /** Amounts in arktoshi. */
+  validator: MsValidator | null;
+  validator_error: string;
+  updates: MsUpdates | null;
+  tbw_mismatch: string;
+  /** missed = empty slots; first_try = blocks forged in the slot after the one before. */
+  consensus: MsConsensus | null;
+  checks: MsCheck[];
+}
+
+export interface C3Tbw {
+  user: string;
+  dir: string;
+  commit: string;
+  behind: boolean | null;
+  tbw: MsProcess | null;
+  pay: MsProcess | null;
+  config: C3TbwConfig | null;
+  status: C3TbwStatus | null;
+  read_at: number;
+  error: string;
+}
+
+export interface C3TbwConfig {
+  network: string;
+  delegate: string;
+  message: string;
+  voter_share: string;
+  voter_cap: string;
+  voter_min: string;
+  whitelist: boolean;
+  blacklist: boolean;
+  interval: number;
+  multi: boolean;
+  /** [percent of the reward, address]; the first also gets the fees. */
+  keep: [string, string][];
+  donate: string | null;
+  exchange: boolean;
+  start_block: number;
+  passphrase: boolean;
+}
+
+/** Amounts are arktoshi strings, times unix ms. */
+export interface C3TbwStatus {
+  stored: number;
+  processed: number;
+  since_height: number | null;
+  last_height: number | null;
+  last_at: number | null;
+  recent: { height: number; at: number; reward: string; fee: string; processed: boolean }[];
+  voters: number;
+  voters_unpaid: number;
+  unpaid: string;
+  paid: string;
+  keep_unpaid: string;
+  keep_paid: string;
+  top: { address: string; unpaid: string; paid: string; share: number }[];
+  staged: number;
+  staged_total: string;
+  runs: { at: number; payments: number; txs: number; total: string; kept: string }[];
+  run_count: number;
+  tx_total: string;
+}
+
+export type MsProcess = NonNullable<MsNode['process']>;
+export type MsUpdates = NonNullable<MsNode['updates']>;
+export type MsCheck = MsNode['checks'][number];
