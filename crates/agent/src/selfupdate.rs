@@ -22,8 +22,8 @@ use crate::software;
 
 pub const REPO: &str = "geopsllc/server-manager";
 /// How often to ask GitHub, and how soon to ask again after a failed check.
-const EVERY: Duration = Duration::from_secs(6 * 3600);
-const RETRY: Duration = Duration::from_secs(15 * 60);
+const EVERY: Duration = Duration::from_secs(30 * 60);
+const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Where the release is unpacked while it installs (removed afterwards).
 const DIR: &str = "/var/lib/server-manager/self-update";
 const TITLE: &str = "Updating Server Manager";
