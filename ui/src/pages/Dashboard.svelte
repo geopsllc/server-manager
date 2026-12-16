@@ -158,7 +158,7 @@
     <div>
       <h1>Overview</h1>
       <p>
-        {info ? `Server Manager ${info.version ?? ''} · ${info.os}` : '…'}
+        {info ? `SM ${(info.version ?? '').replace(/^nodes-/, '')} · ${info.os}` : '…'}
         {#if s} · up {duration(s.uptime)}{/if}
       </p>
     </div>
