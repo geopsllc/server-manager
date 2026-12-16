@@ -9,6 +9,7 @@ export interface Me {
 export interface SystemInfo {
   hostname: string;
   os: string;
+  version?: string;
   kernel: string;
   arch: string;
   cpu_model: string;
