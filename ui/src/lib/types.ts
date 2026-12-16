@@ -1230,8 +1230,21 @@ export interface C3Tbw {
   pay: MsProcess | null;
   config: C3TbwConfig | null;
   status: C3TbwStatus | null;
+  /** Payouts as sent on the chain (tbw.db keeps only part of them). */
+  paid: C3Paid | null;
+  paid_error: string;
   read_at: number;
   error: string;
+}
+
+export interface C3Paid {
+  runs: C3TbwStatus['runs'];
+  days: number;
+  run_count: number;
+  to_voters: string;
+  kept: string;
+  voters_last: number;
+  top: { address: string; last: string; period: string }[];
 }
 
 export interface C3TbwConfig {

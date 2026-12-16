@@ -44,6 +44,8 @@
   const short = (a: string) => (a.length > 16 ? `${a.slice(0, 7)}…${a.slice(-5)}` : a);
   /** The voters' part of a block: the share of its reward (fees stay with the keep). */
   const voters = (reward: string) => (big(reward) * BigInt(Math.round(share * 100))) / 10000n;
+  const paid = $derived(tbw.paid);
+  const last = $derived(paid?.runs[0] ?? null);
   const lastAge = $derived(s?.last_at ? Math.max(0, nowMs - s.last_at) / 1000 : null);
   const inInterval = $derived(s && c?.interval ? s.processed % c.interval : null);
   const blocksLeft = $derived(c?.interval && inInterval != null ? c.interval - inInterval : null);
@@ -81,7 +83,7 @@
       {/if}
       {#if s}
         <dt>Next payout</dt><dd>{blocksLeft != null ? `after ${blocksLeft} more forged block${blocksLeft === 1 ? '' : 's'} · ${inInterval} of ${c?.interval} so far` : '—'}</dd>
-        <dt>Unpaid</dt><dd>{coin(s.unpaid)} ARK to {s.voters_unpaid} voter{s.voters_unpaid === 1 ? '' : 's'} · keep {coin(s.keep_unpaid)}</dd>
+        {#if last}<dt>Last payout</dt><dd>{coin(big(last.total) - big(last.kept), 2)} ARK to {paid?.voters_last} voter{paid?.voters_last === 1 ? '' : 's'} · {ago(last.at)}</dd>{/if}
         {#if s.staged}<dt>Now</dt><dd class="warn-text">{s.staged} payment{s.staged === 1 ? '' : 's'} staged · {coin(s.staged_total)} ARK waiting for pay</dd>{/if}
       {:else if !tbw.error}
         <dt>Status</dt><dd class="muted">Reading core3-tbw's database…</dd>
@@ -106,7 +108,7 @@
     <div class="big num">{s.processed.toLocaleString()} <span class="unit">blocks processed</span></div>
     <dl>
       {#if s.since_height != null}<dt>Since</dt><dd>height {s.since_height.toLocaleString()}{s.stored > s.processed ? ` · ${s.stored - s.processed} waiting` : ''}</dd>{/if}
-      <dt>Last payout</dt><dd>{s.runs[0] ? ago(s.runs[0].at) : '—'}</dd>
+      <dt>Last payout</dt><dd>{last ? ago(last.at) : '—'}</dd>
     </dl>
     {#if s.recent.length}
       <div class="tw"><table class="mini">
@@ -124,42 +126,52 @@
   </Card>
 
   <Card title="Voters" icon="users" span={4}>
-    <div class="big num">{coin(s.unpaid)} <span class="unit">ARK owed so far</span></div>
+    {#if paid}
+      <div class="big num">{paid.voters_last.toLocaleString()} <span class="unit">voters paid in the last payout</span></div>
+    {:else}
+      <div class="big num">{s.voters.toLocaleString()} <span class="unit">voters</span></div>
+    {/if}
     <dl>
       <dt>This interval</dt><dd>{inInterval != null ? `${inInterval} of ${c?.interval} blocks` : '—'}</dd>
-      <dt>Voters</dt><dd>{s.voters.toLocaleString()} · {s.voters_unpaid.toLocaleString()} with a balance</dd>
+      <dt>Voters</dt><dd>{s.voters.toLocaleString()} in core3-tbw</dd>
     </dl>
-    {#if s.top.length}
+    {#if paid?.top.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>Voter</th><th class="r" title="Their share of the voters' part, in percent (core3-tbw can set it per voter)">Share</th><th class="r" title="Owed so far: paid at the next payout">Unpaid</th><th class="r">Paid</th></tr></thead>
+        <thead><tr><th>Voter</th><th class="r" title="Paid in the last payout">Last payout</th><th class="r" title="Paid over the last {paid.days} days">{paid.days} days</th></tr></thead>
         <tbody>
-          {#each s.top as v (v.address)}
-            <tr title={v.address}><td class="mono">{short(v.address)}</td><td class="r" class:warn-text={String(v.share) !== c?.voter_share}>{v.share.toLocaleString()}%</td><td class="r">{coin(v.unpaid, 2)}</td><td class="r">{coin(v.paid, 0)}</td></tr>
+          {#each paid.top as v (v.address)}
+            <tr title={v.address}><td class="mono">{short(v.address)}</td><td class="r">{coin(v.last, 2)}</td><td class="r">{coin(v.period, 2)}</td></tr>
           {/each}
         </tbody>
       </table></div>
+    {:else if tbw.paid_error}
+      <p class="bad-text small">{tbw.paid_error}</p>
     {:else}
-      <p class="muted small">No voters yet.</p>
+      <p class="muted small">{paid ? 'No payouts yet.' : 'Reading the payouts from the chain…'}</p>
     {/if}
   </Card>
 
   <Card title="Payouts" icon="upload" span={4}>
-    <div class="big num">{coin(s.paid)} <span class="unit">ARK paid to voters</span></div>
-    <dl>
-      <dt>Runs</dt><dd>{s.run_count.toLocaleString()} · {coin(s.tx_total)} ARK sent</dd>
-      <dt>Keep paid</dt><dd>{coin(s.keep_paid)} ARK</dd>
-    </dl>
-    {#if s.runs.length}
+    {#if paid}
+      <div class="big num">{coin(paid.to_voters)} <span class="unit">ARK to voters in {paid.days} days</span></div>
+      <dl>
+        <dt>Runs</dt><dd>{paid.run_count.toLocaleString()} in {paid.days} days</dd>
+        <dt>Keep</dt><dd>{coin(paid.kept)} ARK in {paid.days} days</dd>
+      </dl>
+    {/if}
+    {#if paid?.runs.length}
       <div class="tw"><table class="mini">
-        <thead><tr><th>When</th><th class="r" title="Payments in the run (voters and keep addresses)">Payments</th><th class="r" title="Transactions sent (a multipayment holds many)">Txs</th><th class="r" title="Sent to voters (the keep addresses' part is in the row's tooltip)">To voters</th></tr></thead>
+        <thead><tr><th>When</th><th class="r" title="Payments in the run (voters and keep addresses)">Payments</th><th class="r" title="Transactions sent (a multipayment holds up to 64 payments)">Txs</th><th class="r" title="Sent to voters (the keep addresses' part is in the row's tooltip)">To voters</th></tr></thead>
         <tbody>
-          {#each s.runs as r (r.at)}
+          {#each paid.runs as r (r.at)}
             <tr title={`${day(r.at)} · total ${coin(r.total, 4)} ARK · ${coin(r.kept, 4)} of it to the keep addresses`}><td class="faint">{ago(r.at)}</td><td class="r">{r.payments}</td><td class="r">{r.txs}</td><td class="r">{coin(big(r.total) - big(r.kept), 2)}</td></tr>
           {/each}
         </tbody>
       </table></div>
+    {:else if tbw.paid_error}
+      <p class="bad-text small">{tbw.paid_error}</p>
     {:else}
-      <p class="muted small">No payouts yet.</p>
+      <p class="muted small">{paid ? 'No payouts yet.' : 'Reading the payouts from the chain…'}</p>
     {/if}
   </Card>
 {/if}

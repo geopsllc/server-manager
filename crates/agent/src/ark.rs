@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use proto::{ArkNode, ArkOverview, C3Block, C3Run, C3Tbw, C3TbwConfig, C3TbwStatus, C3Voter, IceJob, IceLogLine, IceVersion, MsCheck, MsConsensus, MsProcess, MsUpdates, MsValidator};
+use proto::{ArkNode, ArkOverview, C3Block, C3Paid, C3Payee, C3Run, C3Tbw, C3TbwConfig, C3TbwStatus, C3Voter, IceJob, IceLogLine, IceVersion, MsCheck, MsConsensus, MsProcess, MsUpdates, MsValidator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -196,7 +196,110 @@ pub async fn overview(st: &'static State) -> ArkOverview {
         let list = pm2.get(&a.name).cloned().flatten();
         o.nodes.push(node(st, &a, list, tbw, names.get(&a.name).cloned().unwrap_or_default()).await);
     }
+    for t in o.tbw.iter_mut() {
+        let (Some(n), Some(c)) = (o.nodes.iter().find(|n| n.user == t.user), t.config.as_ref()) else { continue };
+        let Some(addr) = n.validator.as_ref().map(|v| v.address.clone()).filter(|a| !a.is_empty()) else { continue };
+        let api = if n.height.is_some() { format!("http://127.0.0.1:{}/api", n.api_port) } else { public_api(&n.network).to_string() };
+        let (msg, keep) = (c.message.clone(), c.keep.iter().map(|k| k.1.clone()).collect::<Vec<_>>());
+        let r: Option<std::result::Result<C3Paid, String>> = st.bg(format!("{}/tbw-paid/{addr}", t.user), PAID_EVERY, async move { paid(&api, &addr, &msg, &keep).await.map_err(|e| format!("{e:#}")) });
+        match r {
+            Some(Ok(p)) => t.paid = Some(p),
+            Some(Err(e)) => t.paid_error = format!("couldn't read the payouts from the chain: {e}"),
+            None => {}
+        }
+    }
     o
+}
+
+/// How often the payouts are read from the chain, and how far back.
+const PAID_EVERY: Duration = Duration::from_secs(300);
+const PAID_DAYS: i64 = 30;
+/// Transactions this close together belong to one payout run.
+const RUN_GAP: i64 = 1800;
+
+/// The wallet's sent transactions over the last PAID_DAYS (at most 500), as payout runs.
+async fn paid(api: &str, addr: &str, message: &str, keep: &[String]) -> Result<C3Paid> {
+    let since = now() - PAID_DAYS * 86400;
+    let mut txs = vec![];
+    for page in 1..=5 {
+        let v = get(&format!("{api}/wallets/{addr}/transactions/sent?limit=100&page={page}&orderBy=timestamp:desc")).await?;
+        let data = v["data"].as_array().cloned().unwrap_or_default();
+        let done = data.len() < 100 || data.last().and_then(|t| t["timestamp"]["unix"].as_i64()).is_some_and(|t| t < since);
+        txs.extend(data);
+        if done {
+            break;
+        }
+    }
+    Ok(paid_from(&txs, message, keep, since))
+}
+
+/// Payout runs from sent transactions (Core v3 API shape): multipayments, and transfers with
+/// core3-tbw's message; transactions under RUN_GAP apart are one run.
+pub fn paid_from(txs: &[Value], message: &str, keep: &[String], since: i64) -> C3Paid {
+    let amt = |v: &Value| num_str(v).parse::<u128>().unwrap_or(0);
+    // (unix, payments as (address, arktoshi)), newest first.
+    let mut sent: Vec<(i64, Vec<(String, u128)>)> = txs
+        .iter()
+        .filter(|t| t["typeGroup"].as_u64().unwrap_or(1) == 1)
+        .filter_map(|t| {
+            let at = t["timestamp"]["unix"].as_i64()?;
+            let pays = match t["type"].as_u64()? {
+                6 => t["asset"]["payments"].as_array()?.iter().map(|p| (p["recipientId"].as_str().unwrap_or("").to_string(), amt(&p["amount"]))).collect(),
+                0 if !message.is_empty() && t["vendorField"].as_str() == Some(message) => vec![(t["recipient"].as_str().unwrap_or("").to_string(), amt(&t["amount"]))],
+                _ => return None,
+            };
+            Some((at, pays))
+        })
+        .collect();
+    sent.sort_by(|a, b| b.0.cmp(&a.0));
+    struct Run { at: i64, first: i64, txs: i64, pays: Vec<(String, u128)> }
+    let mut runs: Vec<Run> = vec![];
+    for (at, pays) in sent {
+        match runs.last_mut() {
+            Some(r) if r.first - at <= RUN_GAP => {
+                r.first = at;
+                r.txs += 1;
+                r.pays.extend(pays);
+            }
+            _ => runs.push(Run { at, first: at, txs: 1, pays }),
+        }
+    }
+    let is_keep = |a: &str| keep.iter().any(|k| k == a);
+    let mut p = C3Paid { days: PAID_DAYS, ..Default::default() };
+    let (mut voters, mut kept) = (0u128, 0u128);
+    let mut period: HashMap<String, u128> = HashMap::new();
+    for r in runs.iter().filter(|r| r.at >= since) {
+        p.run_count += 1;
+        for (a, x) in &r.pays {
+            if is_keep(a) {
+                kept += x;
+            } else {
+                voters += x;
+                *period.entry(a.clone()).or_default() += x;
+            }
+        }
+    }
+    (p.to_voters, p.kept) = (voters.to_string(), kept.to_string());
+    if let Some(r) = runs.first() {
+        let mut by: HashMap<&str, u128> = HashMap::new();
+        for (a, x) in r.pays.iter().filter(|(a, _)| !is_keep(a)) {
+            *by.entry(a.as_str()).or_default() += x;
+        }
+        let mut last: Vec<(String, u128)> = by.into_iter().map(|(a, x)| (a.to_string(), x)).collect();
+        p.voters_last = last.len() as i64;
+        last.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        p.top = last.into_iter().take(5).map(|(a, x)| C3Payee { period: period.get(&a).copied().unwrap_or(x).to_string(), last: x.to_string(), address: a }).collect();
+    }
+    p.runs = runs
+        .iter()
+        .take(5)
+        .map(|r| {
+            let total: u128 = r.pays.iter().map(|x| x.1).sum();
+            let k: u128 = r.pays.iter().filter(|x| is_keep(&x.0)).map(|x| x.1).sum();
+            C3Run { at: r.at * 1000, payments: r.pays.len() as i64, txs: r.txs, total: total.to_string(), kept: k.to_string() }
+        })
+        .collect();
+    p
 }
 
 /// The account's pm2 processes (Core's and core3-tbw's), read in the background: None while
@@ -1319,5 +1422,34 @@ mod tests {
         let v: Value = serde_json::from_str(r#"{"stored":3,"since_height":100,"last_height":300,"last_ts":307000000,"processed":2,"recent":[[300,307000000,"200000000","10000000",false]],"voters":4,"voters_unpaid":3,"unpaid":"1200000000","paid":"9000000000","top":[["AJWRd23HNEhPLkK1ymMnwnDBX2a7QBZqff","600000000","100",90.0]],"keep_unpaid":"5","keep_paid":"6","staged":0,"staged_total":"0","run_count":1,"tx_total":"77","runs":[[1796900000000,5,1,"77","7"]]}"#).unwrap();
         let s = parse_db(&v);
         assert_eq!((s.processed, s.last_at, s.recent[0].at, s.top[0].share, s.runs[0].kept.as_str()), (2, Some((307_000_000 + EPOCH) * 1000), (307_000_000 + EPOCH) * 1000, 90.0, "7"));
+    }
+
+    #[test]
+    fn payouts() {
+        // One run of two multipayments (64 + 2 payments) a minute apart, a manual transfer,
+        // and an older run of one; the keep address is "K".
+        let multi = |at: i64, pays: Vec<(&str, u64)>| json!({"type": 6, "typeGroup": 1, "timestamp": {"unix": at}, "asset": {"payments": pays.iter().map(|(a, x)| json!({"recipientId": a, "amount": x.to_string()})).collect::<Vec<_>>()}});
+        let mut big: Vec<(&str, u64)> = vec![("A", 300); 63];
+        big.push(("K", 1000));
+        let now = 2_000_000_000;
+        let txs = vec![
+            multi(now, vec![("B", 50), ("C", 20)]),
+            multi(now - 60, big),
+            json!({"type": 0, "typeGroup": 1, "timestamp": {"unix": now - 100}, "recipient": "X", "amount": "999", "vendorField": "hello"}),
+            json!({"type": 0, "typeGroup": 1, "timestamp": {"unix": now - 120}, "recipient": "B", "amount": "40", "vendorField": "thanks"}),
+            multi(now - 86400, vec![("B", 45), ("K", 900)]),
+        ];
+        let p = paid_from(&txs, "thanks", &["K".into()], now - 30 * 86400);
+        assert_eq!(p.run_count, 2);
+        assert_eq!(p.runs[0].txs, 3);
+        assert_eq!(p.runs[0].payments, 67);
+        assert_eq!(p.runs[0].kept, "1000");
+        assert_eq!(p.runs[0].total, (63 * 300 + 1000 + 50 + 20 + 40).to_string());
+        assert_eq!(p.runs[0].at, now * 1000);
+        assert_eq!(p.voters_last, 3);
+        assert_eq!(p.kept, "1900");
+        assert_eq!(p.to_voters, (63 * 300 + 50 + 20 + 40 + 45).to_string());
+        let b = p.top.iter().find(|x| x.address == "B").unwrap();
+        assert_eq!((b.last.as_str(), b.period.as_str()), ("90", "135"));
     }
 }

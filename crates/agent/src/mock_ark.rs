@@ -180,9 +180,26 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<C3Tbw> {
             passphrase: true,
         }),
         status: Some(status),
+        paid: Some(mock_paid(t)),
+        paid_error: String::new(),
         read_at: t - 12,
         error: String::new(),
     })
+}
+
+/// 30 daily payout runs of two multipayments (64 + 44 payments): 107 voters and the keep.
+fn mock_paid(t: i64) -> proto::C3Paid {
+    let keep = "AXkT1hLKqtEbFq9pbZpWm2XkqS7yEU8Wq3";
+    let mut txs = vec![];
+    for d in 0..30i64 {
+        let at = t - 40_000 - d * 86_100;
+        let mut pays: Vec<serde_json::Value> = (0..107u64).map(|i| serde_json::json!({"recipientId": format!("AV{:0>32}", i * 7919 % 100_000), "amount": (2_400_000_000u64 / (i + 1) + 1_000_000).to_string()})).collect();
+        pays.push(serde_json::json!({"recipientId": keep, "amount": "2210000000"}));
+        let rest = pays.split_off(64);
+        txs.push(serde_json::json!({"type": 6, "typeGroup": 1, "timestamp": {"unix": at + 8}, "asset": {"payments": rest}}));
+        txs.push(serde_json::json!({"type": 6, "typeGroup": 1, "timestamp": {"unix": at}, "asset": {"payments": pays}}));
+    }
+    crate::ark::paid_from(&txs, "lighthouse - thanks for voting", &[keep.into()], t - 30 * 86_400)
 }
 
 fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {

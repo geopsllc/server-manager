@@ -2681,8 +2681,38 @@ pub struct C3Tbw {
     pub pay: Option<MsProcess>,
     pub config: Option<C3TbwConfig>,
     pub status: Option<C3TbwStatus>,
+    /// What the validator's wallet actually sent (its payouts, from the chain): tbw.db keeps
+    /// only the last transaction of a multipayment run, and lifetime balances.
+    pub paid: Option<C3Paid>,
+    pub paid_error: String,
     pub read_at: i64,
     pub error: String,
+}
+
+/// Payouts read from the chain: the wallet's multipayments, and transfers carrying
+/// core3-tbw's message. Amounts are arktoshi strings, times unix ms.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3Paid {
+    /// Newest first, at most five.
+    pub runs: Vec<C3Run>,
+    /// Over the last `days` days: runs, and what went to voters and to the keep addresses.
+    pub days: i64,
+    pub run_count: i64,
+    pub to_voters: String,
+    pub kept: String,
+    /// Voters paid in the newest run, and the five it paid most.
+    pub voters_last: i64,
+    pub top: Vec<C3Payee>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct C3Payee {
+    pub address: String,
+    /// Paid in the newest run, and over the last `days` days.
+    pub last: String,
+    pub period: String,
 }
 
 /// config.ini, as far as the page shows it: the passphrases are never read out.
