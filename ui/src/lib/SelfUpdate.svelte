@@ -6,7 +6,6 @@
   import { api, ApiError, post } from './api';
   import Icon from './Icon.svelte';
   import JobChip from './JobChip.svelte';
-  import JobPopup from './JobPopup.svelte';
   import { JobView } from './jobview.svelte';
   import { ago } from './format';
   import type { SelfUpdate } from './types';
@@ -36,9 +35,9 @@
     let t: ReturnType<typeof setTimeout>;
     let alive = true;
     // Every few seconds while an update runs (the server restarts during it) or until the
-    // first check is in, else rarely: the agent asks GitHub on its own every few hours.
+    // first check is in, else every few minutes: the agent asks GitHub every half hour.
     const tick = () => {
-      t = setTimeout(() => load().finally(() => alive && tick()), su?.job?.running || jv.open ? 2000 : su?.release && !su.checked ? 4000 : 600_000);
+      t = setTimeout(() => load().finally(() => alive && tick()), su?.job?.running || jv.open ? 2000 : su?.release && !su.checked ? 4000 : 300_000);
     };
     load().finally(tick);
     return () => {
@@ -111,8 +110,24 @@
   </div>
 {/if}
 
-{#if jv.open}
-  <JobPopup job={jv.shown(su?.job)} title="Updating Server Manager" onclose={() => jv.close(su?.job)} />
+{#if jv.open && su}
+  {@const job = jv.shown(su.job)}
+  {@const failed = job?.ok === false}
+  <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && jv.close(su?.job)}>
+    <div class="dialog small" role="dialog" aria-labelledby="su-run">
+      <div class="icon" class:bad={failed}><Icon name={failed ? 'alert' : 'download'} size={22} /></div>
+      <h2 id="su-run">{failed ? 'The update failed' : job?.ok ? 'Server Manager is updated' : `Updating to ${su.latest}…`}</h2>
+      {#if failed}
+        <p>{job?.log.filter((l) => l.trim()).at(-1) ?? 'See the agent log on the server.'}</p>
+      {:else if !job?.ok}
+        <p>Server Manager restarts and signs everyone out. Sign in again in about a minute.</p>
+      {/if}
+      <div class="actions">
+        <span class="grow"></span>
+        <button type="button" class:primary={!failed} onclick={() => jv.close(su?.job)}>{failed || job?.ok ? 'Close' : 'Hide'}</button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <style>
@@ -124,6 +139,8 @@
   .dialog p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
   .dialog p.vers { color: var(--text); font-size: 14px; }
   .icon { color: var(--accent); }
+  .icon.bad { color: var(--bad); }
+  .dialog.small { width: min(380px, calc(100vw - 32px)); }
   .error { color: var(--bad); font-size: 13px; }
   .actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
   .grow { flex: 1; }
