@@ -35,9 +35,10 @@
     let t: ReturnType<typeof setTimeout>;
     let alive = true;
     // Every few seconds while an update runs (the server restarts during it) or until the
-    // first check is in, else every few minutes: the agent asks GitHub every half hour.
+    // first check is in, else every minute: the agent asks GitHub once its last check is
+    // ten minutes old, so the pill is never more than about eleven minutes behind.
     const tick = () => {
-      t = setTimeout(() => load().finally(() => alive && tick()), su?.job?.running || jv.open ? 2000 : su?.release && !su.checked ? 4000 : 300_000);
+      t = setTimeout(() => load().finally(() => alive && tick()), su?.job?.running || jv.open ? 2000 : su?.release && !su.checked ? 4000 : 60_000);
     };
     load().finally(tick);
     return () => {

@@ -21,8 +21,9 @@ use tokio::process::Command;
 use crate::software;
 
 pub const REPO: &str = "geopsllc/server-manager";
-/// How often to ask GitHub, and how soon to ask again after a failed check.
-const EVERY: Duration = Duration::from_secs(30 * 60);
+/// How often to ask GitHub (whenever the Overview asks and the last check is older), and how
+/// soon to ask again after a failed check.
+const EVERY: Duration = Duration::from_secs(10 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Where the release is unpacked while it installs (removed afterwards).
 const DIR: &str = "/var/lib/server-manager/self-update";
@@ -186,15 +187,17 @@ pub async fn status(st: &'static State, sw: &'static software::State, force: boo
         *st.last.lock().unwrap() = Some((Instant::now(), c.clone()));
         Some(c)
     } else {
+        // A due check is waited for, so a page opened after a quiet spell shows the real
+        // state at once (the agent only asks GitHub when a page asks it). Requests arriving
+        // while one check runs get the last answer.
         if due && !st.checking.swap(true, Ordering::SeqCst) {
-            let tag = tag.clone();
-            tokio::spawn(async move {
-                let c = check(st, &tag).await;
-                *st.last.lock().unwrap() = Some((Instant::now(), c));
-                st.checking.store(false, Ordering::SeqCst);
-            });
+            let c = check(st, &tag).await;
+            *st.last.lock().unwrap() = Some((Instant::now(), c.clone()));
+            st.checking.store(false, Ordering::SeqCst);
+            Some(c)
+        } else {
+            last.map(|l| l.1)
         }
-        last.map(|l| l.1)
     };
     if let Some(c) = last {
         u.available = !c.latest.is_empty() && tag_key(&c.latest) > tag_key(&tag);
