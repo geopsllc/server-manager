@@ -3,11 +3,20 @@
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
   import { bytes } from './format';
-  import { baseOf, progressColor } from './fileUtil';
+  import { baseOf } from './fileUtil';
   import { uploads, pause as upPause, resume as upResume, stop as upStop, dismiss as upDismiss } from './uploads.svelte';
   import type { FsJob } from './types';
 
-  let { jobs, onaction }: { jobs: FsJob[]; onaction: (id: number, action: 'pause' | 'resume' | 'cancel' | 'dismiss') => void } = $props();
+  let {
+    jobs,
+    onaction,
+    mine,
+  }: {
+    jobs: FsJob[];
+    onaction: (id: number, action: 'pause' | 'resume' | 'cancel' | 'dismiss') => void;
+    /** Shown in this pane? Gets the destination folder and the first source (empty for uploads). */
+    mine: (dest: string, source: string) => boolean;
+  } = $props();
 
   type Card = {
     key: string;
@@ -27,7 +36,7 @@
   const what = (n: number, first: string) => (n === 1 ? `“${baseOf(first)}”` : `${n} items`);
 
   let cards = $derived.by((): Card[] => {
-    const out: Card[] = jobs.map((j) => ({
+    const out: Card[] = jobs.filter((j) => mine(j.dest, j.sources[0] ?? '')).map((j) => ({
       key: `j${j.id}`,
       kind: 'job',
       id: j.id,
@@ -39,7 +48,7 @@
       current: j.current ? baseOf(j.current) : '',
       errors: j.errors,
     }));
-    for (const u of uploads.list) {
+    for (const u of uploads.list.filter((u) => mine(u.dir, ''))) {
       out.push({
         key: `u${u.id}`,
         kind: 'upload',
@@ -117,22 +126,30 @@
       {@const st = stats[c.key]}
       {@const d = splitBytes(st?.done ?? c.done)}
       {@const t = splitBytes(c.total)}
+      {#if c.state === 'queued'}
+        <div class="qline">
+          <span class="ico"><Icon name={c.title.startsWith('Mov') ? 'cut' : 'copy'} size={14} /></span>
+          <span class="title" title={c.title}>{c.title}</span>
+          <span class="qtag">Queued</span>
+          <button class="ib" title="Remove from the queue" onclick={() => onaction(c.id, 'cancel')}><Icon name="x" size={14} /></button>
+        </div>
+      {:else}
       <div class="card" class:bad={c.state === 'failed'}>
         <div class="top">
-          <span class="ico"><Icon name={c.kind === 'upload' ? 'upload' : c.title.startsWith('Mov') ? 'cut' : 'copy'} size={14} /></span>
+          <span class="ico"><Icon name={c.kind === 'upload' ? 'upload' : c.title.startsWith('Mov') ? 'cut' : 'copy'} size={16} /></span>
           <span class="title" title={c.title}>{c.title}</span>
           {#if c.state === 'running' || c.state === 'planning'}
-            <button class="ib" title="Pause" onclick={() => (c.kind === 'job' ? onaction(c.id, 'pause') : upPause(c.id))}><Icon name="pause" size={13} /></button>
+            <button class="ib" title="Pause" onclick={() => (c.kind === 'job' ? onaction(c.id, 'pause') : upPause(c.id))}><Icon name="pause" size={15} /></button>
           {:else if c.state === 'paused' || c.state === 'interrupted' || (c.state === 'failed' && c.kind === 'upload')}
-            <button class="ib" title="Resume" onclick={() => (c.kind === 'job' ? onaction(c.id, 'resume') : upResume(c.id))}><Icon name="play" size={13} /></button>
+            <button class="ib" title="Resume" onclick={() => (c.kind === 'job' ? onaction(c.id, 'resume') : upResume(c.id))}><Icon name="play" size={15} /></button>
           {/if}
           {#if ['done', 'stopped', 'failed'].includes(c.state)}
-            <button class="ib" title="Close" onclick={() => close(c)}><Icon name="x" size={13} /></button>
+            <button class="ib" title="Close" onclick={() => close(c)}><Icon name="x" size={15} /></button>
           {:else}
-            <button class="ib" title="Stop" onclick={() => (c.kind === 'job' ? onaction(c.id, 'cancel') : upStop(c.id))}><Icon name="x" size={13} /></button>
+            <button class="ib" title="Stop" onclick={() => (c.kind === 'job' ? onaction(c.id, 'cancel') : upStop(c.id))}><Icon name="x" size={15} /></button>
           {/if}
         </div>
-        <div class="bar"><i style:width="{p}%" style:background={progressColor(p)}></i></div>
+        <div class="bar"><i style:width="{p}%"></i></div>
         <div class="nums">
           <span class="pct">{p.toFixed(0)}<small>%</small></span>
           <span class="slot w"><b>{d.v}</b><small>{d.u}</small> of <b>{t.v}</b><small>{t.u}</small></span>
@@ -153,35 +170,39 @@
           {#if expanded === c.key}<ul class="errlist">{#each c.errors as e}<li>{e}</li>{/each}</ul>{/if}
         {/if}
       </div>
+      {/if}
     {/each}
   </div>
 {/if}
 
 <style>
-  .stack { position: fixed; right: 18px; bottom: 18px; z-index: 40; display: flex; flex-direction: column; gap: 8px; width: 380px; max-height: 70vh; overflow: auto; }
-  .card { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 12px; padding: 10px 12px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45); animation: pop 0.2s ease; }
+  .stack { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px; max-height: 45%; overflow: auto; border-top: 1px solid var(--border); background: var(--bg-2); }
+  .card { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 10px; padding: 13px 15px; animation: pop 0.2s ease; }
+  .qline { display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 15px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 13px; color: var(--muted); animation: pop 0.2s ease; }
+  .qline .title { font-size: 13px; }
+  .qtag { font-size: 11.5px; color: var(--faint); flex: none; }
   .card.bad { border-color: color-mix(in srgb, var(--bad) 50%, transparent); }
-  .top { display: flex; align-items: center; gap: 6px; }
+  .top { display: flex; align-items: center; gap: 8px; }
   .ico { color: var(--accent); display: grid; place-items: center; }
-  .title { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .ib { all: unset; cursor: pointer; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
+  .title { flex: 1; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ib { all: unset; cursor: pointer; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 5px; color: var(--muted); }
   .ib:hover { background: var(--surface); color: var(--text); }
-  .bar { height: 5px; background: var(--bg); border-radius: 3px; overflow: hidden; margin: 8px 0 6px; }
-  .bar i { display: block; height: 100%; border-radius: 3px; transition: width 0.9s linear, background 0.6s ease; }
-  .nums { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .pct { color: var(--accent); font-size: 14px; font-weight: 600; min-width: 42px; }
-  .pct small { font-size: 11px; font-weight: 500; }
+  .bar { height: 7px; background: var(--bg); border-radius: 4px; overflow: hidden; margin: 10px 0 8px; }
+  .bar i { display: block; height: 100%; border-radius: 4px; background: var(--ok); transition: width 0.9s linear; }
+  .nums { display: flex; align-items: baseline; gap: 12px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+  .pct { color: var(--accent); font-size: 16px; font-weight: 600; min-width: 48px; }
+  .pct small { font-size: 12px; font-weight: 500; }
   .slot b { color: var(--text); font-weight: 500; display: inline-block; text-align: right; }
   .slot small { margin-left: 2px; margin-right: 2px; }
-  .w b { min-width: 34px; }
-  .s { min-width: 78px; }
-  .s b { min-width: 34px; }
+  .w b { min-width: 38px; }
+  .s { min-width: 88px; }
+  .s b { min-width: 38px; }
   .e { margin-left: auto; }
   .state { margin-left: auto; color: var(--muted); }
-  .sub { display: flex; gap: 10px; font-size: 11.5px; color: var(--faint); margin-top: 3px; }
+  .sub { display: flex; gap: 10px; font-size: 12.5px; color: var(--faint); margin-top: 4px; }
   .files { white-space: nowrap; }
   .cur { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .errs { all: unset; cursor: pointer; margin-top: 6px; font-size: 12px; color: var(--bad); }
-  .errlist { margin: 4px 0 0; padding-left: 16px; font-size: 11.5px; color: var(--muted); max-height: 140px; overflow: auto; word-break: break-all; }
+  .errs { all: unset; cursor: pointer; margin-top: 7px; font-size: 13px; color: var(--bad); }
+  .errlist { margin: 4px 0 0; padding-left: 16px; font-size: 12.5px; color: var(--muted); max-height: 140px; overflow: auto; overflow-wrap: anywhere; }
   @keyframes pop { from { transform: translateY(8px); opacity: 0; } }
 </style>

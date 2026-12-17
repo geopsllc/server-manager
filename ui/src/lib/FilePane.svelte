@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, type Snippet } from 'svelte';
   import { api, ApiError, post } from './api';
   import Icon from './Icon.svelte';
   import { bytes } from './format';
@@ -28,6 +28,7 @@
     onopen,
     ontogglefav,
     onerror,
+    children,
   }: {
     path?: string;
     selected?: string[];
@@ -45,6 +46,8 @@
     onopen: (path: string, e: FsEntry) => void;
     ontogglefav: (path: string) => void;
     onerror: (msg: string) => void;
+    /** Transfer cards for jobs into this pane, between the list and the status bar. */
+    children?: Snippet;
   } = $props();
 
   let listing = $state<FsListing | null>(null);
@@ -293,7 +296,8 @@
 
   function over(e: DragEvent, dest: string, key: string) {
     if (ours(e)) {
-      if (!fits(dest)) return;
+      // Moving items into the folder they're already in does nothing: no highlight.
+      if (!fits(dest) || (!e.altKey && drag.paths.every((p) => parentOf(p) === dest))) return;
       e.preventDefault();
       e.dataTransfer!.dropEffect = e.altKey ? 'copy' : 'move';
     } else if (files(e)) {
@@ -302,6 +306,12 @@
     } else return;
     e.stopPropagation();
     dropOn = key;
+  }
+
+  /** Clear the highlight once the pointer leaves `el` (not just moves onto a child). */
+  function leave(e: DragEvent, key: string) {
+    const to = e.relatedTarget as Node | null;
+    if (dropOn === key && !(to && (e.currentTarget as HTMLElement).contains(to))) dropOn = null;
   }
 
   function drop(e: DragEvent, dest: string) {
@@ -318,8 +328,13 @@
   }
 </script>
 
+<!-- A drag that ends anywhere (another pane, outside the window, Esc) leaves no highlight behind. -->
+<svelte:window ondragend={() => (dropOn = null)} ondrop={() => (dropOn = null)} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" class:active onmousedown={onactivate}>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div class="grip" title={active ? 'Active pane' : 'Click to make this the active pane'} onclick={onactivate}>{path === '/' ? '/' : baseOf(path)}</div>
   <div class="nav">
     <button class="ib" title="Back (⌘[)" disabled={!back.length} onclick={goBack}><Icon name="back" size={16} /></button>
     <button class="ib" title="Forward (⌘])" disabled={!fwd.length} onclick={goForward}><Icon name="forward" size={16} /></button>
@@ -386,7 +401,7 @@
       onmenu(e, 'bg');
     }}
     ondragover={(e) => over(e, path, '')}
-    ondragleave={(e) => e.target === e.currentTarget && (dropOn = null)}
+    ondragleave={(e) => leave(e, '')}
     ondrop={(e) => drop(e, path)}
   >
     <div class="head">
@@ -471,6 +486,7 @@
       <div class="filler"></div>
     {/if}
   </div>
+  {@render children?.()}
   <div class="status">
     <span>{rows.length.toLocaleString()} item{rows.length === 1 ? '' : 's'}{#if selected.length}{' · '}{selected.length} selected{#if selBytes}{' '}({bytes(selBytes)}){/if}{/if}</span>
     {#if mount}<span class="faint">{mount.name} · {bytes(mount.free)} free</span>{/if}
@@ -480,6 +496,9 @@
 <style>
   .pane { container-type: inline-size; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; transition: border-color 0.15s, box-shadow 0.15s; }
   .pane.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .grip { flex: none; height: 18px; line-height: 18px; text-align: center; font-size: 11px; color: var(--faint); background: var(--bg-2); border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 10px; transition: background 0.15s, color 0.15s; }
+  .grip:hover { color: var(--muted); }
+  .pane.active .grip { background: var(--accent-dim); color: var(--accent); }
   .nav { flex: none; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-2); }
   .ib { all: unset; cursor: pointer; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); flex: none; }
   .ib:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }

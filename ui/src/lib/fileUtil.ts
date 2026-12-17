@@ -55,13 +55,5 @@ export function freeName(taken: Set<string>, name: string, dir = false): string 
   for (let i = 2; ; i++) if (!taken.has(`${stem} ${i}${x}`)) return `${stem} ${i}${x}`;
 }
 
-/** Progress colours: red → orange → blue → green. */
-export function progressColor(p: number): string {
-  if (p >= 100) return 'var(--ok)';
-  if (p >= 60) return 'var(--accent)';
-  if (p >= 25) return 'var(--warn)';
-  return 'var(--bad)';
-}
-
 export const dlUrl = (path: string, inline = false) => `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=true' : ''}`;
 export const zipUrl = (paths: string[]) => `/api/files/zip?paths=${encodeURIComponent(JSON.stringify(paths))}`;

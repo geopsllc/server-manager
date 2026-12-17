@@ -38,9 +38,10 @@
   const pane = () => panes[active];
   let selCount = $derived(sel[active].length);
 
-  function flash(cls: string, text: string) {
+  /** Only errors pop up; successful actions show their result in the panes. */
+  function flash(cls: 'bad', text: string) {
     toast = { cls, text };
-    setTimeout(() => (toast = null), cls === 'bad' ? 8000 : 3500);
+    setTimeout(() => (toast = null), 8000);
   }
   const fail = (e: unknown) => flash('bad', e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
   const reloadAll = () => panes.forEach((p) => p?.reload());
@@ -100,6 +101,14 @@
     ...uploads.list.filter((u) => u.state === 'running' && u.currentName && u.currentDir === dir).map((u) => ({ name: u.currentName, done: u.current, total: u.currentSize })),
   ];
 
+  /** Which pane shows a transfer's card: the one showing its destination, else the one not showing its source. */
+  function cardSide(dest: string, source: string): 0 | 1 {
+    if (paths[active] === dest) return active;
+    if (paths[1 - active] === dest) return (1 - active) as 0 | 1;
+    if (source && paths[active] === parentOf(source)) return (1 - active) as 0 | 1;
+    return active;
+  }
+
   // ---------- operations ----------
 
   async function transfer(op: 'copy' | 'move', sources: string[], dest: string) {
@@ -114,10 +123,7 @@
 
   const copy = (op: 'cut' | 'copy') => {
     const p = pane()?.selectedPaths() ?? [];
-    if (p.length) {
-      clip = { op, paths: p };
-      flash('ok', `${op === 'cut' ? 'Cut' : 'Copied'} ${p.length === 1 ? baseOf(p[0]) : `${p.length} items`}; paste with ⌘V`);
-    }
+    if (p.length) clip = { op, paths: p };
   };
   async function paste(into = paths[active]) {
     if (!clip) return;
@@ -132,8 +138,7 @@
     const what = p.length === 1 ? `“${baseOf(p[0])}”` : `${p.length} items`;
     if (!confirm(`Delete ${what} permanently?\n\nThere is no trash: this can't be undone.`)) return;
     try {
-      const r = await post<{ message: string }>('/files/delete', { paths: p });
-      flash('ok', r.message);
+      await post('/files/delete', { paths: p });
     } catch (e) {
       fail(e);
     }
@@ -194,7 +199,6 @@
   function copyPath() {
     const p = pane()?.selectedPaths() ?? [];
     navigator.clipboard?.writeText((p.length ? p : [paths[active]]).join('\n'));
-    flash('ok', 'Path copied');
   }
 
   async function dropFiles(dt: DataTransfer, dest: string) {
@@ -370,7 +374,9 @@
           onopen={(path, entry) => (ql = { path, entry })}
           ontogglefav={toggleFav}
           onerror={(m) => flash('bad', m)}
-        />
+        >
+          <FileTransfers {jobs} onaction={jobAction} mine={(d, s) => cardSide(d, s) === side} />
+        </FilePane>
       {/each}
     </div>
   {/if}
@@ -398,7 +404,7 @@
 {/if}
 
 {#if info}
-  <FileInfo path={info} onclose={() => (info = null)} ondone={(m) => { info = null; flash('ok', m); reloadAll(); }} />
+  <FileInfo path={info} onclose={() => (info = null)} ondone={() => { info = null; reloadAll(); }} />
 {/if}
 {#if ql}
   <QuickLook path={ql.path} entry={ql.entry} onclose={() => (ql = null)} onstep={qlStep} />
@@ -411,7 +417,6 @@
   <FileConflict c={u.conflict!} verb="uploading" onanswer={(c, all) => upAnswer(u.id, c, all)} />
 {/if}
 
-<FileTransfers {jobs} onaction={jobAction} />
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
@@ -440,8 +445,7 @@
   .ml { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 300px; }
   .mk { color: var(--faint); font-size: 11.5px; }
   .msep { height: 1px; background: var(--border); margin: 4px 6px; }
-  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-strong); z-index: 80; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); max-width: min(720px, 90vw); white-space: pre-wrap; }
-  .toast.ok { color: var(--ok); }
-  .toast.bad { color: var(--bad); }
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border-strong); z-index: 80; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4); width: max-content; max-width: min(720px, calc(100vw - 40px)); box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+    .toast.bad { color: var(--bad); }
   @keyframes fade { from { opacity: 0; transform: scale(0.98); } }
 </style>

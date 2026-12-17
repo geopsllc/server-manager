@@ -48,7 +48,7 @@
   .dialog { width: min(520px, calc(100vw - 32px)); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
   h2 { margin: 0; font-size: 15.5px; display: flex; align-items: center; gap: 8px; word-break: break-all; }
   h2 :global(svg) { color: var(--warn); flex: none; }
-  p { margin: 0; font-size: 13px; }
+  p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
   .small { font-size: 12px; }
   .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .cmp div { background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
