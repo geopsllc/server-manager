@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-agent"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bip39",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-proto"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "server-manager-web"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "axum",
