@@ -31,6 +31,9 @@ pub struct State {
     jobs: Mutex<Vec<Arc<Job>>>,
     next_id: Mutex<u64>,
     store: Option<PathBuf>,
+    /// Transfers take turns: ids in arrival order, the first one runs.
+    queue: Mutex<Vec<u64>>,
+    turn: Condvar,
 }
 
 // ---------- paths ----------
@@ -244,7 +247,7 @@ impl State {
         } else {
             PathBuf::from("/")
         };
-        let st = State { root, mock, jobs: Mutex::default(), next_id: Mutex::new(1), store: state_dir.map(|d| d.join("file-jobs.json")) };
+        let st = State { root, mock, jobs: Mutex::default(), next_id: Mutex::new(1), store: state_dir.map(|d| d.join("file-jobs.json")), queue: Mutex::default(), turn: Condvar::new() };
         st.load_jobs();
         st
     }
@@ -635,9 +638,59 @@ impl State {
         job.cancel.store(false, Ordering::SeqCst);
         job.pause.store(false, Ordering::SeqCst);
         std::thread::spawn(move || {
+            let id = job.info.lock().unwrap().id;
+            // A move within one filesystem is only renames: instant, so it doesn't wait.
+            let queued = !self.renames_only(&job);
+            if queued && !self.wait_turn(&job, id) {
+                self.save_jobs();
+                return;
+            }
             Worker::run(self, &job, resumed);
+            if queued {
+                self.queue.lock().unwrap().retain(|&q| q != id);
+                self.turn.notify_all();
+            }
             self.save_jobs();
         });
+    }
+
+    fn renames_only(&self, job: &Job) -> bool {
+        let i = job.info.lock().unwrap();
+        if i.op != FsOp::Move {
+            return false;
+        }
+        let dev = |v: &str| self.real(v).ok().and_then(|r| fs::symlink_metadata(r).ok()).map(|m| m.dev());
+        let Some(d) = dev(&i.dest) else { return false };
+        i.sources.iter().all(|s| dev(s) == Some(d))
+    }
+
+    /// Joins the queue and blocks until this job is first. False if it was stopped while waiting.
+    fn wait_turn(&self, job: &Job, id: u64) -> bool {
+        let mut q = self.queue.lock().unwrap();
+        q.push(id);
+        loop {
+            if job.cancel.load(Ordering::SeqCst) {
+                q.retain(|&x| x != id);
+                drop(q);
+                self.turn.notify_all();
+                let mut i = job.info.lock().unwrap();
+                i.state = "stopped".into();
+                i.finished = now();
+                return false;
+            }
+            let mut i = job.info.lock().unwrap();
+            if q.first() == Some(&id) {
+                if i.state == "queued" {
+                    i.state = "planning".into();
+                }
+                return true;
+            }
+            if i.state == "planning" {
+                i.state = "queued".into();
+            }
+            drop(i);
+            q = self.turn.wait_timeout(q, Duration::from_millis(300)).unwrap().0;
+        }
     }
 
     pub fn control(&'static self, id: u64, action: FsJobAction) -> Result<()> {
@@ -664,6 +717,7 @@ impl State {
             FsJobAction::Cancel if !finished(&state) => {
                 job.cancel.store(true, Ordering::SeqCst);
                 job.wake.notify_all();
+                self.turn.notify_all();
                 if state == "interrupted" {
                     let mut i = job.info.lock().unwrap();
                     i.state = "stopped".into();
@@ -1084,6 +1138,7 @@ impl<'a> Worker<'a> {
             self.progress(start, 0);
         }
         let mut buf = vec![0u8; 1 << 20];
+        let mut wb = Writeback::new(start);
         loop {
             if self.checkpoint().is_err() {
                 drop(out);
@@ -1095,6 +1150,7 @@ impl<'a> Worker<'a> {
                 break;
             }
             out.write_all(&buf[..n]).map_err(io)?;
+            wb.wrote(&out, n as u64);
             self.progress(n as u64, 0);
         }
         out.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777)).map_err(io)?;
@@ -1107,9 +1163,96 @@ impl<'a> Worker<'a> {
     }
 }
 
+/// Keeps a copy at most two windows ahead of the destination disk. Without it the kernel
+/// takes gigabytes into its cache at the source's speed, the bar reaches 100%, and the
+/// final sync then sits there while a slower disk (an HDD array, say) catches up.
+/// Pushing each window to disk as it fills and waiting for the one before it makes the
+/// progress, speed and ETA the disk's own, and the closing sync near instant.
+struct Writeback {
+    /// Bytes before this offset are on disk (or were already, when resuming).
+    synced: u64,
+    /// Writeback of `synced..queued` has been started.
+    queued: u64,
+    pos: u64,
+}
+
+impl Writeback {
+    const WINDOW: u64 = 32 << 20;
+
+    fn new(start: u64) -> Self {
+        Writeback { synced: start, queued: start, pos: start }
+    }
+
+    fn wrote(&mut self, f: &File, n: u64) {
+        self.pos += n;
+        if self.pos - self.queued < Self::WINDOW {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = f.as_raw_fd();
+            // Errors are left to the final sync_data, which reports them.
+            unsafe {
+                libc::sync_file_range(fd, self.queued as i64, (self.pos - self.queued) as i64, libc::SYNC_FILE_RANGE_WRITE);
+                if self.queued > self.synced {
+                    let all = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+                    libc::sync_file_range(fd, self.synced as i64, (self.queued - self.synced) as i64, all);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = f;
+        self.synced = self.queued;
+        self.queued = self.pos;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wait_for(st: &State, id: u64, want: &str) {
+        for _ in 0..500 {
+            if st.jobs().iter().any(|j| j.id == id && j.state == want) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("job {id} never became {want}: {:?}", st.jobs().iter().map(|j| (j.id, j.state.clone())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn transfers_take_turns() {
+        let root = std::env::temp_dir().join(format!("sm-queue-test-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        for d in ["src", "d1", "d2"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        fs::write(root.join("src/a.txt"), b"hello").unwrap();
+        let st: &'static State = Box::leak(Box::new(State { root: root.clone(), mock: true, jobs: Mutex::default(), next_id: Mutex::new(1), store: None, queue: Mutex::default(), turn: Condvar::new() }));
+        // Something else holds the turn.
+        st.queue.lock().unwrap().push(999);
+        let a = st.transfer(FsOp::Copy, vec!["/src/a.txt".into()], "/d1".into(), true).unwrap();
+        let b = st.transfer(FsOp::Copy, vec!["/src/a.txt".into()], "/d2".into(), true).unwrap();
+        wait_for(st, a, "queued");
+        wait_for(st, b, "queued");
+        // A move within one filesystem doesn't wait.
+        let m = st.transfer(FsOp::Move, vec!["/src/a.txt".into()], "/d2".into(), true).unwrap();
+        wait_for(st, m, "done");
+        fs::rename(root.join("d2/a.txt"), root.join("src/a.txt")).unwrap();
+        // Stopping a queued job ends it without running.
+        st.control(b, FsJobAction::Cancel).unwrap();
+        wait_for(st, b, "stopped");
+        assert!(!root.join("d2/a.txt").exists());
+        // Once the turn is free the next one runs.
+        st.queue.lock().unwrap().retain(|&q| q != 999);
+        st.turn.notify_all();
+        wait_for(st, a, "done");
+        assert_eq!(fs::read(root.join("d1/a.txt")).unwrap(), b"hello");
+        assert!(st.queue.lock().unwrap().is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn sensitive_paths() {
