@@ -62,11 +62,20 @@
         errors: u.error ? [u.error] : [],
       });
     }
-    return out;
+    return out.filter((c) => !gone.has(c.key));
   });
 
-  // Finished cards stay 5 s (longer if something went wrong, until dismissed).
-  let seenDone = new Map<string, number>();
+  // A finished card goes 4 s after it shows Finished; one with problems stays until closed.
+  // It hides here at once; the server's copy is dismissed in the background.
+  let gone = $state(new Set<string>());
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  $effect(() => {
+    for (const c of cards) {
+      if (['done', 'stopped'].includes(c.state) && !c.errors.length && !timers.has(c.key)) {
+        timers.set(c.key, setTimeout(() => close(c), 4000));
+      }
+    }
+  });
   let now = $state(Date.now());
   // Numbers refresh once a second; speed and ETA are a 10 s running average.
   const samples = new Map<string, { t: number; b: number }[]>();
@@ -85,19 +94,18 @@
         next[c.key] = { speed, eta: speed > 0 ? (c.total - c.done) / speed : 0, done: c.done };
       }
       stats = next;
-      for (const c of cards) {
-        if (!['done', 'stopped'].includes(c.state)) continue;
-        if (!seenDone.has(c.key)) seenDone.set(c.key, now);
-        if (!c.errors.length && now - seenDone.get(c.key)! > 5000) close(c);
-      }
     };
     tick();
     const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
+    return () => {
+      clearInterval(t);
+      timers.forEach(clearTimeout);
+    };
   });
 
   function close(c: Card) {
-    seenDone.delete(c.key);
+    clearTimeout(timers.get(c.key));
+    gone = new Set(gone).add(c.key);
     samples.delete(c.key);
     if (c.kind === 'job') onaction(c.id, 'dismiss');
     else upDismiss(c.id);
