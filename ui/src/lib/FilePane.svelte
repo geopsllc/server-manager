@@ -147,6 +147,34 @@
     return list.sort(by);
   });
   let ghosts = $derived(incoming.filter((i) => !(listing?.entries ?? []).some((e) => e.name === i.name)));
+  const COLS = [['size', 'Size'], ['mtime', 'Modified'], ['user', 'Owner'], ['mode', 'Permissions']] as const;
+  type Col = (typeof COLS)[number][0];
+  let times = $derived(new Map(rows.map((e) => [e.name, when(e.mtime)])));
+  const pen = document.createElement('canvas').getContext('2d')!;
+  /** The widest of these strings; .sizer then renders it to get the column's exact width. */
+  function widestOf(texts: Iterable<string>, mono = false) {
+    pen.font = mono ? '12px monospace' : `12px ${getComputedStyle(document.body).fontFamily}`;
+    let best = '';
+    let max = 0;
+    for (const t of new Set(texts)) {
+      const w = pen.measureText(t).width;
+      if (w > max) [best, max] = [t, w];
+    }
+    return best;
+  }
+  let wSize = $derived(widestOf([...rows.map((e) => (isDir(e) ? '—' : bytes(e.size))), ...ghosts.map((g) => bytes(g.done))]));
+  let wTime = $derived(widestOf(times.values()));
+  let wUser = $derived(widestOf(rows.map((e) => e.user)));
+  let wMode = $derived(widestOf(rows.map((e) => perms(e.mode, e.type)), true));
+  let widest = $derived<Record<Col, string>>({ size: wSize, mtime: wTime, user: wUser, mode: wMode });
+  let colW = $state<Record<Col, number>>({ size: 60, mtime: 136, user: 60, mode: 86 });
+  let sizer = $state<HTMLElement | null>(null);
+  // bind:offsetWidth follows font changes but only reports a frame later: measure a new list
+  // right away, so it's never drawn with the last one's widths.
+  $effect(() => {
+    void [widest, sortKey];
+    if (sizer) COLS.forEach(([k], i) => (colW[k] = (sizer!.children[i] as HTMLElement).offsetWidth));
+  });
   const progressOf = (name: string) => incoming.find((i) => i.name === name);
   let mount = $derived(places.find((p) => p.type === 'mount' && p.path === listing?.mount));
   let selBytes = $derived(rows.filter((r) => selected.includes(r.name)).reduce((s, r) => s + (isDir(r) ? 0 : r.size), 0));
@@ -387,6 +415,10 @@
   <div
     class="list"
     class:drop={dropOn === ''}
+    style:--w-size="{colW.size}px"
+    style:--w-mtime="{colW.mtime}px"
+    style:--w-user="{colW.user}px"
+    style:--w-mode="{colW.mode}px"
     bind:this={listEl}
     onmousedown={(e) => {
       if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('filler')) {
@@ -404,8 +436,16 @@
     ondragleave={(e) => leave(e, '')}
     ondrop={(e) => drop(e, path)}
   >
+    <div class="sizer" aria-hidden="true" bind:this={sizer}>
+      {#each COLS as [k, l] (k)}
+        <div bind:offsetWidth={colW[k]}>
+          <span class="h">{l}{#if sortKey === k}<span class="arrow">▲</span>{/if}</span>
+          <span class={[k, k === 'mode' && 'mono']}>{widest[k]}</span>
+        </div>
+      {/each}
+    </div>
     <div class="head">
-      {#each [['name', 'Name'], ['size', 'Size'], ['mtime', 'Modified'], ['user', 'Owner'], ['mode', 'Permissions']] as [k, l]}
+      {#each [['name', 'Name'], ...COLS] as [k, l]}
         <button class="h {k}" class:sorted={sortKey === k} onclick={() => sortBy(k as typeof sortKey)}>{l}{#if sortKey === k}<span class="arrow">{desc ? '▼' : '▲'}</span>{/if}</button>
       {/each}
     </div>
@@ -476,8 +516,8 @@
             {#if inc}<span class="prog row-prog"><i style:width="{inc.total ? (inc.done / inc.total) * 100 : 0}%"></i></span>{/if}
           </span>
           <span class="size">{isDir(e) ? '—' : bytes(e.size)}</span>
-          <span class="mtime">{when(e.mtime)}</span>
-          <span class="user" title={`${e.user}:${e.group}`}>{e.user}:{e.group}</span>
+          <span class="mtime">{times.get(e.name)}</span>
+          <span class="user" title={`${e.user}:${e.group}`}>{e.user}</span>
           <span class="mode mono">{perms(e.mode, e.type)}</span>
         </div>
       {/each}
@@ -522,8 +562,14 @@
   .pn { color: var(--text); white-space: nowrap; }
   .pd { color: var(--faint); font-size: 11.5px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .list { flex: 1; overflow: auto; position: relative; display: flex; flex-direction: column; outline: none; }
+  /* Scroll when it's full, rather than squeeze the rows. */
+  .list > :global(*) { flex-shrink: 0; }
   .list.drop { background: color-mix(in srgb, var(--accent) 7%, transparent); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
-  .head, .row { display: grid; grid-template-columns: minmax(140px, 1fr) 72px 142px 118px 86px; align-items: center; column-gap: 10px; padding: 0 10px; }
+  /* Every column but the name is as wide as its widest entry (measured in .sizer); the name gets the rest. */
+  .head, .row { display: grid; grid-template-columns: minmax(140px, 1fr) var(--w-size) var(--w-mtime) var(--w-user) var(--w-mode); align-items: center; column-gap: 14px; padding: 0 10px; }
+  .sizer { position: absolute; top: 0; left: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+  .sizer > div { display: grid; width: max-content; padding-right: 1px; }
+  .sizer .user { overflow: visible; }
   .head { position: sticky; top: 0; z-index: 2; background: var(--surface); border-bottom: 1px solid var(--border); height: 28px; }
   .h { all: unset; cursor: pointer; font-size: 11.5px; color: var(--muted); display: flex; gap: 4px; align-items: center; white-space: nowrap; }
   .h.size { justify-content: flex-end; }
@@ -555,12 +601,12 @@
   .row-prog { position: absolute; left: 22px; right: 0; bottom: -2px; }
   .ghost .prog { grid-column: 3 / -1; }
   @container (max-width: 680px) {
-    .head, .row { grid-template-columns: minmax(140px, 1fr) 72px 142px 118px; }
-    .mode, .h.mode { display: none; }
+    .head, .row { grid-template-columns: minmax(140px, 1fr) var(--w-size) var(--w-mtime) var(--w-user); }
+    .row .mode, .h.mode { display: none; }
   }
   @container (max-width: 520px) {
-    .head, .row { grid-template-columns: minmax(140px, 1fr) 72px 132px; }
-    .user, .h.user { display: none; }
+    .head, .row { grid-template-columns: minmax(140px, 1fr) var(--w-size) var(--w-mtime); }
+    .row .user, .h.user { display: none; }
   }
   .msg { margin: 14px; font-size: 13px; }
   .msg.bad { color: var(--bad); }

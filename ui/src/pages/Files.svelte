@@ -420,7 +420,7 @@
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
 
 <style>
-  .files { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; padding-bottom: 16px; max-width: none; min-height: 420px; }
+  .files { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; padding: 14px 10px 10px; max-width: none; min-height: 420px; }
   .page-head { flex: none; display: flex; align-items: center; gap: 18px; margin-bottom: 12px; }
   h1 { margin: 0; }
   .tools { display: flex; align-items: center; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 3px; }
@@ -432,7 +432,7 @@
   .dot { position: absolute; right: 4px; bottom: 1px; font-weight: 700; font-size: 13px; }
   .div { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
   .hint { margin-left: auto; font-size: 12px; }
-  .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .shield { position: fixed; inset: 0; z-index: 54; }
   .menu { position: fixed; z-index: 55; min-width: 240px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 10px; padding: 5px; box-shadow: 0 14px 44px rgba(0, 0, 0, 0.5); animation: fade 0.08s ease; }
   .mi { all: unset; cursor: pointer; display: flex; align-items: center; gap: 9px; width: 100%; box-sizing: border-box; padding: 5px 9px; border-radius: 6px; font-size: 13px; }
