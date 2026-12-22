@@ -57,6 +57,9 @@ const DOCTOR_EVERY: Duration = Duration::from_secs(600);
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
 const RELIABILITY_EVERY: Duration = Duration::from_secs(300);
+/// After a failed indexer check, try again sooner than RELIABILITY_EVERY.
+const RELIABILITY_RETRY: Duration = Duration::from_secs(60);
+const NO_INDEXER: &str = "the indexer doesn't answer";
 /// `root-control update` asks GitHub: root-control's repository and Heartwood's releases.
 const UPDATES_EVERY: Duration = Duration::from_secs(1800);
 
@@ -373,7 +376,15 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
                     let (name, key) = (v.name.clone(), key.clone());
                     async move {
                         let (p, m, note) = reliability(n, &name).await;
-                        st.slow.lock().unwrap().entry(key).or_default().reliability = Some((Instant::now(), name, p, m, note));
+                        let mut slow = st.slow.lock().unwrap();
+                        let e = slow.entry(key).or_default();
+                        // No answer: keep the last figures, and ask again in a minute.
+                        let retry = Instant::now().checked_sub(RELIABILITY_EVERY - RELIABILITY_RETRY).unwrap_or_else(Instant::now);
+                        e.reliability = match e.reliability.take() {
+                            Some((_, n2, p2, m2, note2)) if note == NO_INDEXER && n2 == name && (p2.is_some() || m2.is_some()) => Some((retry, n2, p2, m2, note2)),
+                            _ if note == NO_INDEXER => Some((retry, name, p, m, note)),
+                            _ => Some((Instant::now(), name, p, m, note)),
+                        };
                     }
                 });
             }
@@ -788,9 +799,20 @@ fn parse_validator(v: &Value, fin: &Value) -> IceValidator {
     }
 }
 
+/// The indexer often answers 503 "unavailable" (retriable): try a few times.
 async fn reliability(n: &Net, name: &str) -> (Option<u64>, Option<u64>, String) {
-    let Ok(v) = post(&format!("{}/validator/reliability", n.indexer), n, json!({"validator_identifier": {"name": name}})).await else {
-        return (None, None, "the indexer doesn't answer".into());
+    let mut v = None;
+    for i in 0..4 {
+        if i > 0 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
+        if let Ok(x) = post(&format!("{}/validator/reliability", n.indexer), n, json!({"validator_identifier": {"name": name}})).await {
+            v = Some(x);
+            break;
+        }
+    }
+    let Some(v) = v else {
+        return (None, None, NO_INDEXER.into());
     };
     let w = v["windows"].as_array().and_then(|w| w.iter().find(|w| w["days"] == 30)).cloned().unwrap_or_default();
     let note = w["reason"].as_str().unwrap_or("").replace('_', " ");
