@@ -215,7 +215,7 @@
               {#if p && p.status === 'online'}<dt>Up</dt><dd>{since(p.since)}</dd>{/if}
               {#if p}<dt>Restarts</dt><dd class:warn-text={p.restarts > 0}>{p.restarts}</dd>{/if}
               <dt>Peers</dt><dd>{n.peers_in} in · {n.peers_out} out</dd>
-              <dt>Open ports</dt><dd title="Both must be reachable from the internet: rc.10 peers check them before they accept this node">{n.p2p_port}/tcp P2P{n.txpool_port ? ` · ${n.txpool_port}/tcp tx pool` : ''}</dd>
+              <dt>Ports</dt><dd title="P2P · tx pool: both must be reachable from the internet">{n.p2p_port}{n.txpool_port ? ` · ${n.txpool_port}` : ''}</dd>
             </dl>
           </Card>
           <Card title="Sync" icon="refresh" span={3}>
