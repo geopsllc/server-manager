@@ -94,7 +94,7 @@
       {#if s.terms}
         <dt>Share</dt><dd>{pct(s.terms.share_bp)} to voters · keep {pct(s.terms.keep_bp)}{s.terms.share_fees ? ' · fees shared' : ''}</dd>
         <dt>Keep goes to</dt><dd class:mono={!!s.terms.keep_address} class:small={!!s.terms.keep_address}>{s.terms.keep_address || 'stays in the validator wallet'}</dd>
-        {#if s.terms.sweep}<dt>Sweep</dt><dd title="Each live payout also sends the validator wallet's surplus to the keep address">on: live payouts empty the validator wallet</dd>{/if}
+        {#if s.terms.sweep}<dt>Sweep</dt><dd title={s.terms.sweep_now_at ? `Extra the next live payout would sweep to the keep address, as of ${ago(s.terms.sweep_now_at)}` : 'Live payouts also sweep the validator wallet to the keep address'} class:faint={!!s.terms.sweep_now_at && nowMs - s.terms.sweep_now_at > 1_800_000}>{s.terms.sweep_now != null ? `on · ≈ ${coin(s.terms.sweep_now, 4)} ${sym} now` : 'on'}</dd>{/if}
       {/if}
       {#each s.pending_terms as p}<dt>From {p.from_height.toLocaleString()}</dt><dd>{pct(p.share_bp)} to voters</dd>{/each}
       <dt>Next payout</dt><dd>{next()}</dd>

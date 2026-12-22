@@ -158,6 +158,7 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
         tm.every_blocks = Some(cfg.every_blocks);
         tm.keep_address = (!cfg.keep_address.is_empty()).then(|| cfg.keep_address.clone());
         tm.sweep = Some(cfg.sweep && !cfg.keep_address.is_empty());
+        (tm.sweep_now, tm.sweep_now_at) = if tm.sweep == Some(true) { (Some("873100000000000000".into()), Some(ms - 240_000)) } else { (None, None) };
     }
     s.last_check = Some(proto::IceTbwCheck { at: ms - 1_200_000, changes: 0 });
     s.last_payout = Some(proto::ArkTbwLast { height: height as i64 - 420, at: ms - 3_900_000 });

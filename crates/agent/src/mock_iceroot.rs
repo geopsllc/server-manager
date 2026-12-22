@@ -356,6 +356,9 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<IceTbw> {
             paid: IceTbwPaid { count: 38, total: amt(389.12), fees: amt(0.152), failed: 0, pending: 1 },
             payouts,
             last_payout: Some(proto::IceTbwLastPayout { at: ms(start + 1_200), height: Some(height as i64 - (t - start - 1_200) / 8) }),
+            sweep: Some(true),
+            sweep_now: Some(amt(41.25)),
+            sweep_now_at: Some(ms(t - 300)),
         }),
     })
 }

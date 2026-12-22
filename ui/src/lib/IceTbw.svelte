@@ -83,6 +83,7 @@
       {#if s.pending_terms}<dt>Next terms</dt><dd>{pct(s.pending_terms.share_bp)} every {s.pending_terms.days} day{s.pending_terms.days === 1 ? '' : 's'} from {day(s.pending_terms.effective)}</dd>{/if}
       <dt>Synced to</dt><dd class:warn-text={indexedAge != null && indexedAge > 600}>{#if s.indexed.height != null}block {s.indexed.height.toLocaleString()} <span class="faint">({indexedAge != null ? `${indexedAge < 90 ? `${Math.round(indexedAge)}s` : duration(Math.round(indexedAge))} ago` : ''})</span>{:else}—{/if}</dd>
       {#if s.last_check}<dt>Voters</dt><dd>checked {ago(s.last_check.at)}{s.last_check.changes ? ` · ${s.last_check.changes} change${s.last_check.changes === 1 ? '' : 's'}` : ''}</dd>{/if}
+      {#if s.sweep}<dt>Sweep</dt><dd title={s.sweep_now_at ? `All the next live payout would send to the keep address, keep included, as of ${ago(s.sweep_now_at)}` : 'Live payouts send the rest of the wallet to the keep address'} class:faint={!!s.sweep_now_at && nowMs - s.sweep_now_at > 1_800_000}>{s.sweep_now != null ? `on · ≈ ${root(s.sweep_now, 4)} ROOT to keep now` : 'on'}</dd>{/if}
       <dt>Now</dt><dd>{s.settling} settling · {s.in_flight} transaction{s.in_flight === 1 ? '' : 's'} in flight</dd>
     </dl>
   {:else if !tbw.error}

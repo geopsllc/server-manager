@@ -2085,6 +2085,11 @@ pub struct IceTbwStatus {
     pub paid: IceTbwPaid,
     pub payouts: Vec<IceTbwPayout>,
     pub last_payout: Option<IceTbwLastPayout>,
+    /// The sweep is on and applies (root-tbw 0.1.8 on).
+    pub sweep: Option<bool>,
+    /// About what would go to the keep address now, keep included (base units, before fees).
+    pub sweep_now: Option<String>,
+    pub sweep_now_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2533,6 +2538,10 @@ pub struct ArkTbwTerms {
     pub min_amount: String,
     /// The sweep is on and applies; None = an ark-tbw without the option.
     pub sweep: Option<bool>,
+    /// About what a payout would sweep now, on top of the unpaid keep (base units, before fees).
+    pub sweep_now: Option<String>,
+    /// When `sweep_now` was worked out (unix ms).
+    pub sweep_now_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

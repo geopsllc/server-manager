@@ -1015,6 +1015,10 @@ export interface IceTbwStatus {
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
   payouts: { id: number; at: number; mode: string; status: string; intervals: number[]; total: string; fees: string; voters: number }[];
   last_payout?: { at: number; height: number | null } | null;
+  /** root-tbw 0.1.8 on: sweep applies; sweep_now is all that would go to the keep address, keep included. */
+  sweep?: boolean | null;
+  sweep_now?: string | null;
+  sweep_now_at?: number | null;
 }
 
 export interface IceVersion {
@@ -1168,7 +1172,7 @@ export interface ArkTbwStatus {
   live: boolean;
   running: boolean;
   indexed: { height: number | null; at: number | null };
-  terms: { share_bp: number; keep_bp: number; keep_address: string | null; share_fees: boolean; every_blocks: number | null; at: string[]; min_amount: string; sweep?: boolean | null } | null;
+  terms: { share_bp: number; keep_bp: number; keep_address: string | null; share_fees: boolean; every_blocks: number | null; at: string[]; min_amount: string; sweep?: boolean | null; sweep_now?: string | null; sweep_now_at?: number | null } | null;
   pending_terms: { share_bp: number; from_height: number }[];
   next_payout: { own_blocks: number; blocks_left: number | null; at: number | null } | null;
   last_payout: { height: number; at: number } | null;
