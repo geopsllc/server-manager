@@ -1151,6 +1151,12 @@ export interface ArkTbwSettings {
   max_fee: string;
   share: string;
   passphrase: boolean;
+  /** [payout] sweep: live payouts also send the validator wallet's surplus to the keep address. */
+  sweep: boolean;
+  /** [share] include_self (read only): sweep can't go with it. */
+  include_self: boolean;
+  /** The installed ark-tbw has the sweep option (read only). */
+  can_sweep: boolean;
 }
 
 export interface ArkTbwStatus {
@@ -1162,7 +1168,7 @@ export interface ArkTbwStatus {
   live: boolean;
   running: boolean;
   indexed: { height: number | null; at: number | null };
-  terms: { share_bp: number; keep_bp: number; keep_address: string | null; share_fees: boolean; every_blocks: number | null; at: string[]; min_amount: string } | null;
+  terms: { share_bp: number; keep_bp: number; keep_address: string | null; share_fees: boolean; every_blocks: number | null; at: string[]; min_amount: string; sweep?: boolean | null } | null;
   pending_terms: { share_bp: number; from_height: number }[];
   next_payout: { own_blocks: number; blocks_left: number | null; at: number | null } | null;
   last_payout: { height: number; at: number } | null;
@@ -1175,7 +1181,7 @@ export interface ArkTbwStatus {
   blocks: { count: number; since_height: number | null; recent: { height: number; at: number; reward: string; fee: string; share_bp: number; voters: number; payout: string; kept: string }[] };
   periods: { status: string; from_height: number; to_height: number | null; start: number | null; end: number | null; mode: string | null; payout_id: number | null; blocks: number; expected: string; own?: string | null; paid: string; voters: number }[];
   paid: { count: number; total: string; fees: string; failed: number; pending: number };
-  payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; own?: string | null; fees: string }[];
+  payouts: { id: number; at: number; height: number; mode: string; status: string; reason: string; voters: number; total: string; to_voters: string; own?: string | null; fees: string; sweep?: string | null }[];
 }
 
 // ---------- ARK Core v3 (core-control, core3-tbw) ----------

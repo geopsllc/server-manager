@@ -36,7 +36,7 @@
   let first = $state<HTMLElement>();
   onMount(() => first?.focus());
 
-  const init = untrack(() => ({ ...(settings ?? { api: '', name: validator, enabled: false, memo: '', keep_address: '', every_blocks: 160, min_amount: '0', max_fee: '0.1', share: '50', passphrase: false }) }));
+  const init = untrack(() => ({ ...(settings ?? { api: '', name: validator, enabled: false, memo: '', keep_address: '', every_blocks: 160, min_amount: '0', max_fee: '0.1', share: '50', passphrase: false, sweep: false, include_self: false, can_sweep: false }) }));
   // install
   let name = $state(init.name);
   let api = $state('https://testnet.mainsailhq.com/api');
@@ -57,6 +57,10 @@
   const pctOk = (s: string) => /^\d{1,3}(\.\d{1,2})?$/.test(s.trim()) && Number(s) <= 100;
   const words = $derived(phrase.trim().split(/\s+/).filter(Boolean));
   const goingLive = $derived(kind === 'settings' && f.enabled && !settings?.enabled);
+  /** Why the sweep can't be switched on, or ''. */
+  const noSweep = $derived(
+    !f.can_sweep ? 'Needs a newer ark-tbw: update it first.' : f.include_self ? "Can't go with share.include_self = true in the config." : !f.keep_address.trim() ? 'Needs a keep address to send to.' : '',
+  );
 
   const titles: Record<MsDialogKind, string> = { install: 'Install ark-tbw', settings: 'ark-tbw settings', phrase: 'Validator wallet passphrase', mnemonic: 'Validator mnemonic', validator: 'Validator to show' };
   const icons: Record<MsDialogKind, string> = { install: 'users', settings: 'users', phrase: 'key', mnemonic: 'key', validator: 'star' };
@@ -77,6 +81,7 @@
       if (!Number.isInteger(e) || e < 1 || e > 100000) return 'Pay every 1 to 100,000 forged blocks.';
       if (!amountOk(f.min_amount) || !amountOk(f.max_fee)) return 'Amounts are TARK, like 0 or 0.25.';
       if (!/[1-9]/.test(f.max_fee)) return 'The maximum fee must be above zero.';
+      if (f.sweep && noSweep) return `Sweeping: ${noSweep[0].toLowerCase()}${noSweep.slice(1)}`;
       if (goingLive && !settings?.passphrase) return 'Set the validator wallet passphrase first: live payouts are signed with it.';
       if (goingLive && !liveOk) return 'Confirm that ark-tbw may send payouts.';
     } else if (kind === 'validator') {
@@ -156,6 +161,14 @@
         <label>Keep address<input class="mono" bind:value={f.keep_address} placeholder="empty: stays in the validator wallet" spellcheck="false" /></label>
         <label>Maximum fee (TARK)<input class="mono" bind:value={f.max_fee} /></label>
       </div>
+      <label class="check sweep" class:off={!!noSweep && !f.sweep}>
+        <input type="checkbox" bind:checked={f.sweep} disabled={!!noSweep && !f.sweep} />
+        <span>
+          <strong>Sweep the validator wallet</strong> <span class="hint">{noSweep || 'with every live payout'}</span><br />
+          <span class="hint">Each live payout also sends what the wallet holds beyond what is owed to the keep address, in the same transaction. Unpaid rewards and one more block stay.</span>
+          <span class="warn-text small">Everything else in the wallet goes too, a stake or coins you sent there included.</span>
+        </span>
+      </label>
       <label>Payout memo <span class="hint">public, on every payout</span><input bind:value={f.memo} maxlength="255" /></label>
       <div class="choices">
         <label class="choice" class:on={!f.enabled}>
@@ -215,6 +228,9 @@
   p { margin: 0; font-size: 13px; line-height: 1.5; }
   .muted { color: var(--muted); }
   .warn-text { color: var(--warn); }
+  .sweep { line-height: 1.5; }
+  .sweep.off { opacity: 0.6; }
+  .small { font-size: 12px; }
   label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--muted); min-width: 0; }
   .hint { color: var(--faint); font-size: 11.5px; }
   .row2 { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; }

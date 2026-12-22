@@ -49,6 +49,9 @@ pub fn tbw_settings() -> ArkTbwSettings {
         max_fee: "0.1".into(),
         share: "50".into(),
         passphrase: !no_tbw(),
+        sweep: false,
+        include_self: false,
+        can_sweep: true,
     }
 }
 
@@ -153,6 +156,8 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
         tm.share_bp = (cfg.share.parse::<f64>().unwrap_or(50.0) * 100.0).round() as u32;
         tm.keep_bp = 10_000 - tm.share_bp;
         tm.every_blocks = Some(cfg.every_blocks);
+        tm.keep_address = (!cfg.keep_address.is_empty()).then(|| cfg.keep_address.clone());
+        tm.sweep = Some(cfg.sweep && !cfg.keep_address.is_empty());
     }
     s.last_check = Some(proto::IceTbwCheck { at: ms - 1_200_000, changes: 0 });
     s.last_payout = Some(proto::ArkTbwLast { height: height as i64 - 420, at: ms - 3_900_000 });
@@ -168,7 +173,7 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
     ];
     s.payouts = (1..=3)
         .rev()
-        .map(|id| proto::ArkTbwPayout { id, at: ms - 3_900_000 - (3 - id) * 38_000_000, height: height as i64 - 420 - (3 - id) * 4300, mode: "shadow".into(), status: "done".into(), reason: "block count".into(), voters: 2, total: "19999531630000000000".into(), to_voters: "9999999900000000000".into(), own: Some("2400000000000000000".into()), fees: "0".into() })
+        .map(|id| proto::ArkTbwPayout { id, at: ms - 3_900_000 - (3 - id) * 38_000_000, height: height as i64 - 420 - (3 - id) * 4300, mode: if cfg.enabled && id == 3 { "live".into() } else { "shadow".into() }, status: "done".into(), reason: "block count".into(), voters: 2, total: "19999531630000000000".into(), to_voters: "9999999900000000000".into(), own: Some("2400000000000000000".into()), fees: "0".into(), sweep: Some(if cfg.enabled && cfg.sweep && id == 3 { "1250000000000000000".into() } else { "0".into() }) })
         .collect();
     Some(MsTbw {
         user: "alice".into(),

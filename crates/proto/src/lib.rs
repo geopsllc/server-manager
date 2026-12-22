@@ -2481,6 +2481,16 @@ pub struct ArkTbwSettings {
     /// The secret file holds a passphrase (never sent to the page). Ignored on save.
     #[serde(default)]
     pub passphrase: bool,
+    /// [payout] sweep: every live payout also sends what the validator wallet holds beyond
+    /// what is owed to the keep address (ark-tbw 0.1.10 / mainsail 0.1.13 on).
+    #[serde(default)]
+    pub sweep: bool,
+    /// [share] include_self, which sweep can't go with. Ignored on save.
+    #[serde(default)]
+    pub include_self: bool,
+    /// The installed ark-tbw knows `sweep` (its status has terms.sweep). Ignored on save.
+    #[serde(default)]
+    pub can_sweep: bool,
 }
 
 /// `ark-tbw status --json` (0.1.5 and later). Amounts are base-unit strings, times unix ms.
@@ -2521,6 +2531,8 @@ pub struct ArkTbwTerms {
     pub every_blocks: Option<u64>,
     pub at: Vec<String>,
     pub min_amount: String,
+    /// The sweep is on and applies; None = an ark-tbw without the option.
+    pub sweep: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2610,6 +2622,9 @@ pub struct ArkTbwPayout {
     #[serde(default)]
     pub own: Option<String>,
     pub fees: String,
+    /// The swept part of the keep payment, before fees (already in `total`).
+    #[serde(default)]
+    pub sweep: Option<String>,
 }
 
 // ---------- ARK Core v3 (core-control, core3-tbw) ----------

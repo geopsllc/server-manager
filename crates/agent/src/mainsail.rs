@@ -1300,6 +1300,7 @@ async fn tbw_all(st: &'static State, sw_busy: bool) -> Vec<MsTbw> {
         }
         if let (Some(c), Some(terms)) = (t.config.as_mut(), t.status.as_ref().and_then(|s| s.terms.as_ref())) {
             c.share = bp_percent(terms.share_bp);
+            c.can_sweep = terms.sweep.is_some();
         }
         out.push(t);
     }
@@ -1359,6 +1360,9 @@ fn tbw_settings(cfg: &Path) -> Option<ArkTbwSettings> {
         max_fee: toml_get(&text, "payout", "max_fee").unwrap_or_else(|| "0.1".into()),
         share: g("share", "percent"),
         passphrase,
+        sweep: toml_get(&text, "payout", "sweep").is_some_and(|v| v == "true"),
+        include_self: toml_get(&text, "share", "include_self").is_some_and(|v| v == "true"),
+        can_sweep: false,
     })
 }
 
@@ -1387,6 +1391,9 @@ pub fn check_settings(s: &ArkTbwSettings) -> Result<()> {
     if !percent_ok(&s.share) {
         bail!("the voter share is a percentage from 0 to 100, at most 2 decimals");
     }
+    if s.sweep && s.keep_address.is_empty() {
+        bail!("sweeping needs a keep address to send to");
+    }
     Ok(())
 }
 
@@ -1405,6 +1412,18 @@ pub async fn set_settings(st: &'static State, user: &str, s: &ArkTbwSettings) ->
         bail!("set how many forged blocks to pay after (payout.at times aren't set)");
     }
     let mut t = read_plain(&cfg).context("can't read ark-tbw's config")?;
+    // Older ark-tbw refuses to start on keys it doesn't know: only write `sweep` to turn it on,
+    // and only once the installed one has it.
+    if s.sweep {
+        let had = toml_get(&t, "payout", "sweep").is_some_and(|v| v == "true");
+        if !had && !cached_status(st, &a.name).and_then(|s| s.terms).is_some_and(|t| t.sweep.is_some()) {
+            bail!("this ark-tbw can't sweep yet: update it first");
+        }
+        if toml_get(&t, "share", "include_self").is_some_and(|v| v == "true") {
+            bail!("sweeping can't go with share.include_self = true");
+        }
+    }
+    t = toml_set(&t, "payout", "sweep", s.sweep.then_some("true"));
     t = toml_set(&t, "network", "api", Some(&toml_str(&s.api)));
     t = toml_set(&t, "validator", "name", Some(&toml_str(&s.name)));
     t = toml_set(&t, "payout", "enabled", Some(if s.enabled { "true" } else { "false" }));

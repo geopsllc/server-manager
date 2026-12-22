@@ -53,6 +53,7 @@
     if (E === 0n) return '—';
     return `${(Number((BigInt(p || '0') * 10000n) / E) / 100).toFixed(2).replace(/\.00$/, '')}%`;
   }
+  const swept = $derived(sumOf((s?.payouts ?? []).filter((p) => p.mode !== 'shadow' && p.status === 'done').map((p) => p.sweep ?? '0')));
   const indexedAge = $derived(s?.indexed.at ? Math.max(0, nowMs - s.indexed.at) / 1000 : null);
   function next(): string {
     const n = s?.next_payout;
@@ -93,6 +94,7 @@
       {#if s.terms}
         <dt>Share</dt><dd>{pct(s.terms.share_bp)} to voters · keep {pct(s.terms.keep_bp)}{s.terms.share_fees ? ' · fees shared' : ''}</dd>
         <dt>Keep goes to</dt><dd class:mono={!!s.terms.keep_address} class:small={!!s.terms.keep_address}>{s.terms.keep_address || 'stays in the validator wallet'}</dd>
+        {#if s.terms.sweep}<dt>Sweep</dt><dd title="Each live payout also sends the validator wallet's surplus to the keep address">on: live payouts empty the validator wallet</dd>{/if}
       {/if}
       {#each s.pending_terms as p}<dt>From {p.from_height.toLocaleString()}</dt><dd>{pct(p.share_bp)} to voters</dd>{/each}
       <dt>Next payout</dt><dd>{next()}</dd>
@@ -171,13 +173,14 @@
     <dl>
       <dt>Live payouts</dt><dd>{s.paid.count} done{s.paid.pending ? ` · ${s.paid.pending} pending` : ''}{#if s.paid.failed}<span class="bad-text"> · {s.paid.failed} failed</span>{/if}</dd>
       <dt>Fees</dt><dd>{coin(s.paid.fees, 4)} {sym}</dd>
+      {#if swept !== '0'}<dt>Swept</dt><dd title="Swept from the validator wallet by the payouts below, part of their keep payments and of the total paid">{coin(swept, 4)} {sym}</dd>{/if}
     </dl>
     {#if s.payouts.length}
       <div class="tw"><table class="mini">
         <thead><tr><th>#</th><th>When</th><th>Status</th><th class="r" title="Voters paid by transfer; your own voting wallets (the validator's, the keep address) keep their share without one">Voters</th><th class="r" title="The voters' share paid out, your own voting wallets' shares included">To voters</th></tr></thead>
         <tbody>
           {#each s.payouts as p (p.id)}
-            <tr title={`${p.reason} · block ${p.height.toLocaleString()} · total ${coin(p.total, 4)} ${sym}${p.own && p.own !== '0' ? ` · ${coin(p.own, 4)} of it to your own voting wallets` : ''} · fees ${coin(p.fees, 4)}`}>
+            <tr title={`${p.reason} · block ${p.height.toLocaleString()} · total ${coin(p.total, 4)} ${sym}${p.own && p.own !== '0' ? ` · ${coin(p.own, 4)} of it to your own voting wallets` : ''} · fees ${coin(p.fees, 4)}${p.sweep && p.sweep !== '0' ? ` · ${coin(p.sweep, 4)} swept to the keep address` : ''}`}>
               <td class="mono">{p.id}</td>
               <td class="faint">{ago(p.at)}</td>
               <td><span class="pill {payCls(p.status)} k">{p.mode === 'shadow' ? 'shadow' : p.status}</span></td>
