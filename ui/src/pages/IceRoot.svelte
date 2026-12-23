@@ -169,6 +169,7 @@
       if (r && r.active !== 'active') return { cls: 'bad', text: 'Relay stopped' };
       if (!n.chain) return { cls: 'bad', text: 'Node API not answering' };
       if (!n.chain.genesis_ok) return { cls: 'bad', text: 'Wrong chain' };
+      if (n.chain.unknown_activation?.upgrade_required) return { cls: 'bad', text: 'Update required' };
       if (!n.chain.synced) return { cls: 'warn', text: 'Syncing' };
     }
     const f = forgerUnit(n);
@@ -266,7 +267,13 @@
             {#if u.heartwood.state === 'update'}<button class="primary sm" disabled={busy(n)} onclick={() => open('upgrade', n)}>Update Heartwood…</button>{/if}
           </div>
         {/if}
-
+        {#if n.chain?.unknown_activation}
+          {@const a = n.chain.unknown_activation}
+          <div class="banner" class:bad={a.upgrade_required} title="{a.seats} of {a.of} seats announce protocol {a.protocol_version} from block {num(a.height)}; at {a.quorum}, a node that doesn't know it stops there and signs nothing until it's updated">
+            <Icon name="alert" size={16} />
+            <span>{a.upgrade_required ? `Update Heartwood: this node stopped before block ${num(a.height)}` : `New Heartwood needed by block ${num(a.height)} · ${a.seats} of ${a.of} seats ready`}</span>
+          </div>
+        {/if}
 
         <div class="grid">
           {#if relayRole(n)}
@@ -288,7 +295,7 @@
               {#if n.chain}
                 <div class="big num">{num(n.chain.height)}</div>
                 <dl>
-                  <dt>State</dt><dd><span class="pill {n.chain.synced ? 'ok' : 'warn'}">{n.chain.synced ? 'synced' : n.chain.stage || 'syncing'}</span></dd>
+                  <dt>State</dt><dd><span class="pill {n.chain.synced ? 'ok' : 'warn'}">{n.chain.synced ? 'synced' : n.chain.stage.replace('_', ' ') || 'syncing'}</span></dd>
                   {#if !n.chain.synced && n.chain.target}<dt>Target</dt><dd>{num(n.chain.target)}</dd>{/if}
                   <dt>Last block</dt><dd class="{blockAgeCls(n)}-text">{blockAge(n)}</dd>
                   <dt>Chain</dt><dd>{#if n.chain.genesis_ok}<span class="ok-text">{n.chain.chain_id} ✓</span>{:else}<span class="bad-text">wrong genesis / id {n.chain.chain_id}</span>{/if}</dd>

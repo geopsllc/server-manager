@@ -2857,6 +2857,22 @@ pub struct IceChain {
     pub block_time: i64,
     pub software_version: String,
     pub protocol_version: u32,
+    /// An activation that seated validators announce and this Heartwood doesn't know (0.2.1 on).
+    #[serde(default)]
+    pub unknown_activation: Option<IceActivation>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IceActivation {
+    pub height: u64,
+    pub protocol_version: u32,
+    /// Seats that announce it, of all seats; at `quorum` the relay holds below `height`.
+    pub seats: u32,
+    pub of: u32,
+    pub quorum: u32,
+    /// The relay holds: it applies no blocks and its forgers sign nothing until it's updated.
+    pub upgrade_required: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

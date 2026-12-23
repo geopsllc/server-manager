@@ -864,6 +864,8 @@ export interface IceChain {
   block_time: number;
   software_version: string;
   protocol_version: number;
+  /** An activation this Heartwood doesn't know; upgrade_required = the relay holds until it's updated. */
+  unknown_activation?: { height: number; protocol_version: number; seats: number; of: number; quorum: number; upgrade_required: boolean } | null;
 }
 
 export interface IceValidator {

@@ -766,6 +766,7 @@ fn parse_chain(v: &Value, n: &Net) -> IceChain {
         block_time: v["current_block_timestamp"].as_i64().unwrap_or(0) / 1000,
         software_version: m["software_version"].as_str().unwrap_or("").into(),
         protocol_version: m["protocol_version"].as_u64().unwrap_or(0) as u32,
+        unknown_activation: serde_json::from_value(m["unknown_activation"].clone()).ok().flatten(),
     }
 }
 
@@ -799,8 +800,11 @@ fn parse_validator(v: &Value, fin: &Value) -> IceValidator {
     }
 }
 
-/// The indexer often answers 503 "unavailable" (retriable): try a few times.
+/// A heavy read: the indexer serves one per client and two in all, and answers 503
+/// "unavailable" (retriable) over that. So one at a time here, and a few tries.
 async fn reliability(n: &Net, name: &str) -> (Option<u64>, Option<u64>, String) {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let mut v = None;
     for i in 0..4 {
         if i > 0 {
@@ -1456,7 +1460,14 @@ mod tests {
         let n = &NETS[0];
         let v = json!({"current_block_identifier":{"index":12,"hash":"x"},"current_block_timestamp":1797012000000i64,"genesis_block_identifier":{"index":1,"hash":n.genesis},"sync_status":{"current_index":12,"target_index":15,"stage":"idle","synced":true},"metadata":{"chain_id":17668,"protocol_version":2,"software_version":"4.3.1-heartwood.0.1.0","round":1,"seats":53,"finalized_height":10}});
         let c = parse_chain(&v, n);
-        assert!(c.genesis_ok && c.synced);
+        assert!(c.genesis_ok && c.synced && c.unknown_activation.is_none());
+        let mut held = v.clone();
+        held["sync_status"] = json!({"current_index":12,"stage":"upgrade_required","synced":false});
+        held["metadata"]["unknown_activation"] = json!({"height":13,"protocol_version":4,"seats":36,"of":53,"quorum":36,"upgrade_required":true});
+        let h = parse_chain(&held, n);
+        let u = h.unknown_activation.unwrap();
+        assert!(!h.synced && u.upgrade_required);
+        assert_eq!((h.stage.as_str(), u.height, u.protocol_version, u.seats, u.of, u.quorum), ("upgrade_required", 13, 4, 36, 53, 36));
         assert_eq!((c.height, c.target, c.finalized, c.seats, c.block_time), (12, 15, 10, 53, 1797012000));
         let mut bad = v.clone();
         bad["genesis_block_identifier"]["hash"] = json!("ff");

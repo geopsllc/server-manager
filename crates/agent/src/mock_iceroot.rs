@@ -80,6 +80,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
                 block_time: t - (t % 8),
                 software_version: "4.3.1-heartwood.0.1.0".into(),
                 protocol_version: 2,
+                unknown_activation: None,
             }),
             chain_error: String::new(),
             peers_in: 9,
