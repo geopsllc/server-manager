@@ -576,13 +576,22 @@ pub(crate) fn uptime_us() -> u64 {
     std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| (s * 1e6) as u64).unwrap_or(0)
 }
 
+/// A unit's memory without the disk cache the kernel gives back when needed (the database's
+/// files, mostly), as the Overview counts it.
+fn mem_used(current: &str, stat: &str) -> u64 {
+    let f = |k: &str| stat.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix(' ')?.trim().parse::<u64>().ok()).unwrap_or(0);
+    let cache = f("file").saturating_sub(f("shmem")) + f("slab_reclaimable");
+    current.trim().parse::<u64>().unwrap_or(0).saturating_sub(cache)
+}
+
 /// CPU (% of the whole server, since the last look) and memory of the node's units.
 fn usage(st: &State, key: &str, a: &Account, units: &[IceUnit]) -> (f32, u64) {
     let base = PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{0}.slice/user@{0}.service/app.slice", a.uid));
     let (mut cpu_us, mut mem) = (0u64, 0u64);
     for u in units.iter().filter(|u| u.active == "active") {
         let d = base.join(&u.unit);
-        mem += std::fs::read_to_string(d.join("memory.current")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        let read = |f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        mem += mem_used(&read("memory.current"), &read("memory.stat"));
         cpu_us += std::fs::read_to_string(d.join("cpu.stat")).ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse().ok())).unwrap_or(0);
     }
     let now = Instant::now();
@@ -1384,6 +1393,15 @@ pub async fn install_tools(sw: &'static software::State) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_leaves_out_the_disk_cache() {
+        let stat = "anon 587874304\nfile 781283328\nkernel 9023488\nshmem 0\nfile_mapped 15667200\nslab_reclaimable 7129872\nslab 7560088\n";
+        assert_eq!(mem_used("1379954688\n", stat), 591541488);
+        assert_eq!(mem_used("1000", "file 600\nshmem 100\n"), 500);
+        assert_eq!(mem_used("1000", ""), 1000);
+        assert_eq!(mem_used("", ""), 0);
+    }
 
     #[test]
     fn args_are_checked() {
