@@ -4,6 +4,7 @@
    * validator's reward sharing. Commands run as jobs under the node's account; Core is only
    * restarted by its Restart buttons (a restart costs a round of syncing), and what needs
    * sudo (installing, removing, system updates, a Node.js switch) stays in a terminal. */
+  import VersionPill from '../lib/VersionPill.svelte';
   import { onMount } from 'svelte';
   import { api, ApiError, post } from '../lib/api';
   import ArkDialog, { type ArkDialogKind } from '../lib/ArkDialog.svelte';
@@ -114,9 +115,6 @@
   const procCls = (p: MsProcess | null) => (p?.status === 'online' ? 'ok' : p?.status === 'errored' ? 'bad' : p ? 'warn' : 'bad');
   const behind = (n: ArkNode) => (n.height != null && n.net_height != null ? Math.max(0, n.net_height - n.height) : null);
   const diskPct = (n: ArkNode) => (n.disk_total ? Math.round(((n.disk_total - n.disk_free) / n.disk_total) * 100) : 0);
-  const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
-  const verText = (v: IceVersion) => (v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.installed || '—');
-  const current = (v: IceVersion | undefined) => !!v && v.state === 'current';
   function lastBlock(n: ArkNode): string {
     const at = n.validator?.last_block_at;
     if (!at) return '—';
@@ -303,8 +301,8 @@
               {#if n.updates}
                 {@const u = n.updates}
                 {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
-                  <span class="pill {verCls(u.tool)}" title={u.at ? `Checked ${since(u.at)} ago` : ''}>core-control {verText(u.tool)}</span>
-                  <span class="pill {verCls(u.core)}" title={u.at ? `Checked ${since(u.at)} ago` : ''}>Core {verText(u.core)}</span>
+                  <VersionPill name="core-control" v={u.tool} at={u.at} busy={busy(n.user)} update={() => runJob(n.user, ['update', 'self'])} />
+                  <VersionPill name="Core" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], "Update Core? core-control installs the newest release but doesn't restart Core: restart it yourself when it suits you.")} />
                 {/if}
               {:else if n.tool}
                 <span class="pill" title="Checking for updates…">core-control {n.tool_version}{n.tool_branch ? ` · ${n.tool_branch}` : ''}</span>
@@ -315,36 +313,44 @@
                 <h3>Core</h3>
                 <div class="btns2">
                   <button onclick={() => (logsFor = { user: n.user, selected: ['relay', 'forger', 'errors'] })}>Logs</button>
-                  <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['status', 'all'])}>Status</button>
-                  {#if online(r)}
-                    <button disabled={busy(n.user) || !n.tool} title={RESTART} onclick={() => runJob(n.user, ['restart', 'relay'], `Restart the relay? ${RESTART}`)}>Restart relay…</button>
-                    <button class="danger" disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['stop', 'all'], 'Stop the relay and the forger? The validator forges no blocks until they start again.')}>Stop all…</button>
-                  {:else}
-                    <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['start', n.secret ? 'all' : 'relay'])}>{n.secret ? 'Start all' : 'Start relay'}</button>
+                  {#if n.tool}
+                    <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['status', 'all'])}>Status</button>
+                    {#if online(r)}
+                      <button disabled={busy(n.user)} title={RESTART} onclick={() => runJob(n.user, ['restart', 'relay'], `Restart the relay? ${RESTART}`)}>Restart relay…</button>
+                      <button class="danger" disabled={busy(n.user)} onclick={() => runJob(n.user, ['stop', 'all'], 'Stop the relay and the forger? The validator forges no blocks until they start again.')}>Stop all…</button>
+                    {:else}
+                      <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['start', n.secret ? 'all' : 'relay'])}>{n.secret ? 'Start all' : 'Start relay'}</button>
+                    {/if}
                   {/if}
                 </div>
               </div>
+              {#if n.tool}
               <div class="group">
                 <h3>Forger</h3>
                 <div class="btns2">
                   {#if online(f)}
-                    <button disabled={busy(n.user) || !n.tool} title={RESTART} onclick={() => runJob(n.user, ['restart', 'forger'], `Restart the forger? ${RESTART}`)}>Restart forger…</button>
-                    <button class="danger" disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['stop', 'forger'], 'Stop the forger? The validator forges no blocks until it starts again.')}>Stop forger…</button>
-                  {:else}
-                    <button disabled={busy(n.user) || !n.tool || !n.secret || !online(r)} title={!n.secret ? 'Set the forging passphrase first' : !online(r) ? 'Start the relay first' : ''} onclick={() => runJob(n.user, ['start', 'forger'])}>Start forger</button>
+                    <button disabled={busy(n.user)} title={RESTART} onclick={() => runJob(n.user, ['restart', 'forger'], `Restart the forger? ${RESTART}`)}>Restart forger…</button>
+                    <button class="danger" disabled={busy(n.user)} onclick={() => runJob(n.user, ['stop', 'forger'], 'Stop the forger? The validator forges no blocks until it starts again.')}>Stop forger…</button>
+                  {:else if n.secret && online(r)}
+                    <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['start', 'forger'])}>Start forger</button>
                   {/if}
-                  <button disabled={busy(n.user) || !n.tool || oldTool(n)} title={oldTool(n) ? OLD : "The validator's passphrase the forger signs with: write-only"} onclick={() => (dlg = { kind: 'passphrase', user: n.user, node: n })}>{n.secret ? 'Replace passphrase…' : 'Set passphrase…'}</button>
-                  <button class="danger" disabled={busy(n.user) || !n.tool || !n.secret} onclick={() => runJob(n.user, ['secret-clear'], 'Clear the forging passphrase? The forger stops forging for this validator once it restarts.')}>Clear passphrase…</button>
+                  {#if !oldTool(n)}
+                    <button disabled={busy(n.user)} title={"The validator's passphrase the forger signs with: write-only"} onclick={() => (dlg = { kind: 'passphrase', user: n.user, node: n })}>{n.secret ? 'Replace passphrase…' : 'Set passphrase…'}</button>
+                  {/if}
+                  {#if n.secret}
+                    <button class="danger" disabled={busy(n.user)} onclick={() => runJob(n.user, ['secret-clear'], 'Clear the forging passphrase? The forger stops forging for this validator once it restarts.')}>Clear passphrase…</button>
+                  {/if}
                 </div>
               </div>
+              {/if}
+              {#if n.tool}
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="btns2">
-                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.core) || oldTool(n)} title={oldTool(n) ? OLD : current(n.updates?.core) ? 'Core is current' : "ccontrol update core: the newest release; Core isn't restarted"} onclick={() => runJob(n.user, ['update', 'core'], "Update Core? core-control installs the newest release but doesn't restart Core: restart it yourself when it suits you.")}>Update Core…</button>
-                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'core-control is current' : 'git pull in ~/core-control'} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>
-                  <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
+                  <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
                 </div>
               </div>
+              {/if}
             </div>
             <p class="faint small foot">Installing, removing, system updates, a Node.js switch, a database clear or a rollback need sudo or care: run them as {n.user} in a terminal, e.g. <code>ccontrol system update</code>.</p>
           </Card>

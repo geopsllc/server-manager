@@ -6,6 +6,7 @@
   import { api, ApiError, post } from '../lib/api';
   import Card from '../lib/Card.svelte';
   import Icon from '../lib/Icon.svelte';
+  import VersionPill from '../lib/VersionPill.svelte';
   import IceAction, { type IceKind, type IceTarget } from '../lib/IceAction.svelte';
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
@@ -76,13 +77,6 @@
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
   const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood, signing_record: n.signing_record });
   const hasUpdate = (n: IceNode) => n.updates?.tool.state === 'update' || n.updates?.heartwood.state === 'update';
-  /** Checked and nothing newer: the update button has nothing to do. */
-  const current = (v: IceVersion | undefined) => !!v && v.state !== 'update' && !!v.installed && v.installed === v.available;
-  const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
-  /** One item of root-control's update check, for the Manage card's pills. */
-  const verText = (v: IceVersion) =>
-    v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.note || [v.installed, v.state].filter(Boolean).join(' · ') || '—';
-
   function open(kind: IceKind, n: IceNode | null, service?: 'start' | 'stop' | 'restart') {
     dlg = { kind, node: n ? target(n) : null, service };
   }
@@ -403,10 +397,9 @@
               {#if !n.tool}<span class="faint small">Install root-control first (above).</span>{:else if busy(n)}<span class="faint small">A job is running; its button is in the header above.</span>{/if}
               {#if n.updates}
                 {@const u = n.updates}
-                {@const at = u.at ? `Checked ${since(u.at)} ago` : ''}
                 {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
-                  <span class="pill {verCls(u.tool)}" title={at}>root-control {verText(u.tool)}</span>
-                  <span class="pill {verCls(u.heartwood)}" title={at}>Heartwood {verText(u.heartwood)}</span>
+                  <VersionPill name="root-control" v={u.tool} at={u.at} busy={busy(n)} update={() => quick(n, ['update', 'self'])} />
+                  <VersionPill name="Heartwood" v={u.heartwood} at={u.at} busy={busy(n)} update={() => open('upgrade', n)} />
                 {/if}
               {:else}
                 {#if n.tool}<span class="pill" title="Checking for updates…">root-control {n.tool}</span>{/if}
@@ -418,33 +411,47 @@
                 <h3>Services</h3>
                 <div class="btns2">
                   <button onclick={() => (logsFor = { user: n.user, network: n.network })}>Logs</button>
-                  <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
-                  <button disabled={busy(n)} onclick={() => open('service', n, 'start')}>Start…</button>
-                  <button disabled={busy(n)} onclick={() => open('service', n, 'restart')}>Restart…</button>
-                  <button class="danger" disabled={busy(n)} onclick={() => open('service', n, 'stop')}>Stop…</button>
+                  {#if n.tool}
+                    <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
+                    <button disabled={busy(n)} onclick={() => open('service', n, 'start')}>Start…</button>
+                    <button disabled={busy(n)} onclick={() => open('service', n, 'restart')}>Restart…</button>
+                    <button class="danger" disabled={busy(n)} onclick={() => open('service', n, 'stop')}>Stop…</button>
+                  {/if}
                 </div>
               </div>
 
+              {#if n.tool}
               <div class="group">
                 <h3>Validator</h3>
                 <div class="btns2">
-                  <button disabled={busy(n) || n.consensus_key} title={n.consensus_key ? 'A consensus key exists' : 'Create the consensus key'} onclick={() => open('consensus', n)}>Consensus key…</button>
+                  {#if !n.consensus_key}
+                    <button disabled={busy(n)} onclick={() => open('consensus', n)}>Consensus key…</button>
+                  {/if}
                   <button disabled={busy(n)} onclick={() => quick(n, ['keys'])}>Show keys</button>
-                  <button disabled={busy(n) || !n.consensus_key} title={n.consensus_key ? '' : 'Create the consensus key first'} onclick={() => open('configure', n)}>Configure forger…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record !== 'none' || !!n.forger_service} title={n.forger_service === 'installed' ? 'The forger service is already installed' : n.signing_record !== 'none' ? 'A signing record exists: use Enable forger' : n.forger_service ? 'The forger service is installed: it writes the signing record at its first signature' : 'Once, for a validator that has never signed: installs the forger service with --never-signed'} onclick={() => open('first', n)}>First start…</button>
-                  <button disabled={busy(n) || !n.forger_config || n.signing_record === 'none' || n.forger_service === 'installed'} title={n.signing_record === 'none' ? 'Once the signing record exists (after the first signature)' : n.forger_service === 'installed' ? 'The forger service is already installed' : n.forger_service === 'never-signed' ? 'Rewrite the forger service without --never-signed' : 'Install the forger service from the signing record'} onclick={() => open('enable', n)}>Enable forger…</button>
+                  {#if n.consensus_key}
+                    <button disabled={busy(n)} onclick={() => open('configure', n)}>Configure forger…</button>
+                  {/if}
+                  {#if n.forger_config && n.signing_record === 'none' && !n.forger_service}
+                    <button disabled={busy(n)} title="Once, for a validator that has never signed" onclick={() => open('first', n)}>First start…</button>
+                  {/if}
+                  {#if n.forger_config && n.signing_record !== 'none' && n.forger_service !== 'installed'}
+                    <button disabled={busy(n)} title={n.forger_service === 'never-signed' ? 'Rewrite the forger service without --never-signed' : 'Install the forger service from the signing record'} onclick={() => open('enable', n)}>Enable forger…</button>
+                  {/if}
                   {#if relayRole(n)}
                     <button disabled={busy(n)} onclick={() => quick(n, ['node-id'])}>Node id</button>
                     <button disabled={busy(n)} title="Split hosts: let a forger on another host use this relay" onclick={() => open('allow', n)}>Allow a forger…</button>
                   {/if}
                 </div>
               </div>
+              {/if}
 
+              {#if n.tool}
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="btns2">
-                  <button disabled={busy(n) || n.updates?.heartwood.state === 'unsupported'} title={n.updates?.heartwood.state === 'unsupported' ? 'This Heartwood predates heartwood update: upgrade it by hand once' : current(n.updates?.heartwood) ? 'Heartwood is current; roll back to the previous binary from here' : 'root-control update core'} onclick={() => open('upgrade', n)}>Update Heartwood…</button>
-                  <button disabled={busy(n) || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'root-control is current' : 'git pull in ~/root-control, if GitHub has a newer version'} onclick={() => quick(n, ['update', 'self'])}>Update root-control</button>
+                  {#if n.updates?.heartwood.state !== 'unsupported'}
+                    <button disabled={busy(n)} title="Put the previous Heartwood back (kept by the last update)" onclick={() => open('rollback', n)}>Roll back…</button>
+                  {/if}
                   <button disabled={busy(n)} title="root-control update: installed and available versions" onclick={() => quick(n, ['update'])}>Check for updates</button>
                   <button disabled={busy(n)} onclick={() => quick(n, ['check'])}>Check host</button>
                   <button disabled={busy(n)} onclick={() => open('level', n)}>Log level…</button>
@@ -453,6 +460,7 @@
                   <button disabled={busy(n)} onclick={() => quick(n, ['fix-perms'])}>Fix permissions</button>
                 </div>
               </div>
+              {/if}
             </div>
           </Card>
         </div>

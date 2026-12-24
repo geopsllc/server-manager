@@ -3,6 +3,7 @@
    * ~/core-control, Mainsail in the account's pm2), and ark-tbw, the validator's reward
    * sharing. Commands run as jobs under the node's account; what needs sudo (installing,
    * removing, system updates, a Node.js switch) stays in a terminal. */
+  import VersionPill from '../lib/VersionPill.svelte';
   import { onMount } from 'svelte';
   import { api, ApiError, post } from '../lib/api';
   import ArkTbwCards from '../lib/ArkTbw.svelte';
@@ -126,9 +127,6 @@
   const procCls = (s: string | undefined) => (s === 'online' ? 'ok' : s === 'errored' ? 'bad' : s ? 'warn' : 'bad');
   const behind = (n: MsNode) => (n.height != null && n.net_height != null ? Math.max(0, n.net_height - n.height) : null);
   const diskPct = (n: MsNode) => (n.disk_total ? Math.round(((n.disk_total - n.disk_free) / n.disk_total) * 100) : 0);
-  const verCls = (v: IceVersion) => (v.state === 'update' ? 'warn' : v.state === 'current' ? 'ok' : '');
-  const verText = (v: IceVersion) => (v.state === 'update' ? `${v.installed} → ${v.available}` : v.state === 'current' ? `${v.installed} · current` : v.installed || '—');
-  const current = (v: IceVersion | undefined) => !!v && v.state === 'current';
   function lastBlock(n: MsNode): string {
     const at = n.validator?.last_block_at;
     if (!at) return '—';
@@ -316,8 +314,8 @@
               {#if n.updates}
                 {@const u = n.updates}
                 {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
-                  <span class="pill {verCls(u.tool)}" title={u.at ? `Checked ${since(u.at)} ago` : ''}>core-control {verText(u.tool)}</span>
-                  <span class="pill {verCls(u.core)}" title={u.at ? `Checked ${since(u.at)} ago` : ''}>Mainsail {verText(u.core)}</span>
+                  <VersionPill name="core-control" v={u.tool} at={u.at} busy={busy(n.user)} update={() => runJob(n.user, ['update', 'self'])} />
+                  <VersionPill name="Mainsail" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], 'Update Mainsail? core-control installs the newest release and restarts it.')} />
                 {/if}
               {:else if n.tool}
                 <span class="pill" title="Checking for updates…">core-control {n.tool_version}{n.tool_branch ? ` · ${n.tool_branch}` : ''}</span>
@@ -328,30 +326,38 @@
                 <h3>Mainsail</h3>
                 <div class="btns2">
                   <button onclick={() => (logsFor = { user: n.user, selected: ['mainsail', 'errors'] })}>Logs</button>
-                  <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['status'])}>Status</button>
-                  {#if p?.status === 'online'}
-                    <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['restart'], 'Restart Mainsail? It misses its blocks while it starts.')}>Restart…</button>
-                    <button class="danger" disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['stop'], 'Stop Mainsail? The validator produces no blocks until it starts again.')}>Stop…</button>
-                  {:else}
-                    <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['start'])}>Start</button>
+                  {#if n.tool}
+                    <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['status'])}>Status</button>
+                    {#if p?.status === 'online'}
+                      <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['restart'], 'Restart Mainsail? It misses its blocks while it starts.')}>Restart…</button>
+                      <button class="danger" disabled={busy(n.user)} onclick={() => runJob(n.user, ['stop'], 'Stop Mainsail? The validator produces no blocks until it starts again.')}>Stop…</button>
+                    {:else}
+                      <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['start'])}>Start</button>
+                    {/if}
                   {/if}
                 </div>
               </div>
+              {#if n.tool}
               <div class="group">
                 <h3>Validator</h3>
                 <div class="btns2">
-                  <button disabled={busy(n.user) || !n.tool || oldTool(n)} title={oldTool(n) ? OLD : 'The BLS mnemonic Mainsail produces blocks with: write-only'} onclick={() => (dlg = { kind: 'mnemonic', user: n.user, node: n })}>{n.secret ? 'Replace mnemonic…' : 'Set mnemonic…'}</button>
-                  <button class="danger" disabled={busy(n.user) || !n.tool || !n.secret} onclick={() => runJob(n.user, ['secret-clear'], 'Clear the validator mnemonic? Mainsail stops producing blocks for this validator.')}>Clear mnemonic…</button>
+                  {#if !oldTool(n)}
+                    <button disabled={busy(n.user)} title={'The BLS mnemonic Mainsail produces blocks with: write-only'} onclick={() => (dlg = { kind: 'mnemonic', user: n.user, node: n })}>{n.secret ? 'Replace mnemonic…' : 'Set mnemonic…'}</button>
+                  {/if}
+                  {#if n.secret}
+                    <button class="danger" disabled={busy(n.user)} onclick={() => runJob(n.user, ['secret-clear'], 'Clear the validator mnemonic? Mainsail stops producing blocks for this validator.')}>Clear mnemonic…</button>
+                  {/if}
                 </div>
               </div>
+              {/if}
+              {#if n.tool}
               <div class="group">
                 <h3>Maintenance</h3>
                 <div class="btns2">
-                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.core) || oldTool(n)} title={oldTool(n) ? OLD : current(n.updates?.core) ? 'Mainsail is current' : 'ccontrol update core: the newest release, then a restart'} onclick={() => runJob(n.user, ['update', 'core'], 'Update Mainsail? core-control installs the newest release and restarts it.')}>Update Mainsail…</button>
-                  <button disabled={busy(n.user) || !n.tool || current(n.updates?.tool)} title={current(n.updates?.tool) ? 'core-control is current' : 'git pull in ~/core-control'} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>
-                  <button disabled={busy(n.user) || !n.tool} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
+                  <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
                 </div>
               </div>
+              {/if}
             </div>
             <p class="faint small foot">Installing, removing, system updates and a Node.js switch need sudo: run them as {n.user} in a terminal, e.g. <code>ccontrol system update</code>.</p>
           </Card>

@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type IceKind = 'install' | 'consensus' | 'configure' | 'first' | 'enable' | 'allow' | 'upgrade' | 'level' | 'service';
+  export type IceKind = 'install' | 'consensus' | 'configure' | 'first' | 'enable' | 'allow' | 'upgrade' | 'rollback' | 'level' | 'service';
   export interface IceTarget {
     user: string;
     network: string;
@@ -69,7 +69,7 @@
   // upgrade
   let tag = $state('');
   let backupDb = $state(false);
-  let rollback = $state(false);
+  let rollback = $state(untrack(() => kind === 'rollback'));
   let syncWait = $state('');
   // log level
   let level = $state('info');
@@ -95,6 +95,7 @@
     enable: 'Enable the forger service',
     allow: 'Allow a forger',
     upgrade: 'Update Heartwood',
+    rollback: 'Roll back Heartwood',
     level: 'Log level',
     service: '',
   };
@@ -133,7 +134,8 @@
       case 'allow':
         if (!ipOk(forgerIp)) return 'Enter the forger host\'s IP address.';
         return ['allow-forger', forgerIp.trim()];
-      case 'upgrade': {
+      case 'upgrade':
+      case 'rollback': {
         const args = ['update', 'core'];
         if (rollback) return [...args, '--rollback'];
         if (tag.trim()) {
@@ -194,7 +196,7 @@
 
   const danger = $derived(kind === 'service' && service === 'stop');
   const go = $derived(
-    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : kind === 'upgrade' ? (rollback ? 'Roll back' : 'Update') : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
+    kind === 'install' ? 'Install' : kind === 'service' ? title.split(' ')[0] : (kind === 'upgrade' || kind === 'rollback') ? (rollback ? 'Roll back' : 'Update') : kind === 'first' ? 'Start the forger' : kind === 'level' ? 'Set level' : kind === 'allow' ? 'Allow' : kind === 'enable' ? 'Enable' : kind === 'configure' ? 'Configure' : 'Create',
   );
 </script>
 
@@ -296,7 +298,7 @@
         Forger host IP
         <input bind:this={first} class="mono" placeholder="203.0.113.20" bind:value={forgerIp} spellcheck="false" />
       </label>
-    {:else if kind === 'upgrade'}
+    {:else if kind === 'upgrade' || kind === 'rollback'}
       {#if node?.heartwood?.installed || node?.heartwood?.available}
         <p class="vers">Installed <span class="mono">{node.heartwood.installed || '—'}</span> · newest <span class="mono">{node.heartwood.available || '—'}</span></p>
       {/if}
