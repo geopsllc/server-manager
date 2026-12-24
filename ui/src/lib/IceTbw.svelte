@@ -59,7 +59,8 @@
 <Card title="Reward sharing" icon="users" span={6}>
   {#snippet extra()}
     <span class="faint small">{tbw.user}</span>
-    {#if tbw.update}<span class="pill warn" title={verTitle}>root-tbw {version} → {tbw.latest}</span>
+    {#if tbw.update && admin && run}<button class="pill warn upd" disabled={busy} title="Update root-tbw · {verTitle}" onclick={() => run('upgrade')}>Update {version} → {tbw.latest}</button>
+    {:else if tbw.update}<span class="pill warn" title={verTitle}>root-tbw {version} → {tbw.latest}</span>
     {:else if version}<span class="pill {tbw.latest && !tbw.update_error ? 'ok' : ''}" title={verTitle}>root-tbw {version}{tbw.latest && !tbw.update_error ? ' · current' : ''}</span>{/if}
   {/snippet}
   <div class="vhead">
@@ -98,7 +99,6 @@
   {/if}
   {#if admin && run}
     <div class="btns">
-      <button disabled={busy || !tbw.update} title={tbw.update ? `root-tbw upgrade: ${version} → ${tbw.latest}` : 'root-tbw is current'} onclick={() => run('upgrade')}>Update</button>
       <button disabled={busy || !tbw.config} onclick={() => ondialog?.('settings')}>Settings…</button>
       <button disabled={busy || !tbw.config} title="The payout address's recovery phrase" onclick={() => ondialog?.('phrase')}>Recovery phrase…</button>
       <button disabled={busy} title="root-tbw check: config, API, terms and secret; changes nothing" onclick={() => run('check')}>Check</button>
@@ -209,5 +209,7 @@
   .cfg { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
   .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
   .btns > button { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .upd { cursor: pointer; font: inherit; font-size: 12px; }
+  .upd:hover:not(:disabled) { filter: brightness(1.2); }
   .btns button { font-size: 12px; padding: 4px 10px; }
 </style>
