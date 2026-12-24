@@ -72,10 +72,13 @@
   const jv = new JobView();
   async function setup(sure?: string) {
     if (sure && !confirm(sure)) return;
-    jv.starting();
+    // Only an install has output to show; starting it is over at once.
+    const install = !ov?.installed;
+    if (install) jv.starting();
     busy = 'setup';
     try {
-      await post('/docker/setup');
+      const r = await post<{ message: string }>('/docker/setup');
+      if (!install) flash('ok', r.message);
     } catch (e) {
       jv.refused();
       flash('bad', e instanceof ApiError ? e.message : String(e));

@@ -99,7 +99,7 @@
       <h2 id="su-title">Update Server Manager?</h2>
       <p class="vers"><span class="mono">{su.release}</span> → <span class="mono">{su.latest}</span>{#if su.published}<span class="faint"> · released {when(su.published)}</span>{/if}</p>
       {#if su.latest_url}<p><a href={su.latest_url} target="_blank" rel="noopener noreferrer">What's new in {su.latest} <Icon name="link" size={12} /></a></p>{/if}
-      <p>This downloads the {su.latest} build for this server from GitHub, checks its SHA-256, installs it and restarts Server Manager. Shares, containers and VMs keep running. Everyone is signed out; sign in again once it's back, in about a minute.</p>
+      <p title="Shares, containers and VMs keep running. The build's SHA-256 is checked before it's installed.">Signs everyone out; back in about a minute.</p>
       {#if error}<div class="error">{error}</div>{/if}
       <div class="actions">
         <button type="button" class="ghost" disabled={busy} title={su.checked ? `Last checked ${when(su.checked)}` : ''} onclick={checkAgain}>Check again</button>
@@ -121,7 +121,7 @@
       {#if failed}
         <p>{job?.log.filter((l) => l.trim()).at(-1) ?? 'See the agent log on the server.'}</p>
       {:else if !job?.ok}
-        <p>Server Manager restarts and signs everyone out. Sign in again in about a minute.</p>
+        <p>Signs everyone out; back in about a minute.</p>
       {/if}
       <div class="actions">
         <span class="grow"></span>

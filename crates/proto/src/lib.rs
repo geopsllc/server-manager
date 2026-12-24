@@ -288,6 +288,17 @@ pub enum Request {
     /// had connected over SSH. After `Ok` the connection switches to raw frames,
     /// like [`Request::ExecAttach`].
     HostShell { session: SessionToken, cols: u16, rows: u16 },
+    /// A background job's output, from its start and then live. `kind` is "software", or a
+    /// page's own job of `user` (on `network`). After `Ok` the connection switches to raw
+    /// frames like [`Request::ExecAttach`]; only the agent sends.
+    JobOutput {
+        session: SessionToken,
+        kind: String,
+        #[serde(default)]
+        user: String,
+        #[serde(default)]
+        network: String,
+    },
     /// Every process with CPU/memory/I/O rates (sampled against the previous call).
     Processes { session: SessionToken },
     /// Command line, open files, sockets and more for one process.
@@ -866,7 +877,7 @@ pub struct DockerOverview {
     /// The docker binaries are present (it may still be stopped).
     pub installed: bool,
     /// Progress of an install started from the UI.
-    pub install: Option<InstallStatus>,
+    pub install: Option<SoftwareJob>,
     pub containers: Vec<Container>,
     pub watchtower: Option<Watchtower>,
     /// Host bridge interface → Docker network name ("docker0" → "bridge", "br-5b80e3867bb0" → "immich_default").
@@ -1045,14 +1056,6 @@ pub struct WatchtowerUpdate {
     pub image: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct InstallStatus {
-    pub running: bool,
-    pub ok: Option<bool>,
-    /// Last lines of output.
-    pub log: Vec<String>,
-}
-
 // ---------------- Server Manager's own updates ----------------
 
 /// Server Manager itself: the running version and, for an install from a GitHub
@@ -1162,7 +1165,7 @@ pub struct SoftwareJob {
     pub ok: Option<bool>,
     /// Unix seconds.
     pub started: i64,
-    /// Last lines of output.
+    /// The last few lines of output, as plain text (all of it: `JobOutput`).
     pub log: Vec<String>,
 }
 

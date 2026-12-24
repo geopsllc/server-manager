@@ -130,6 +130,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/vms/{name}/dismiss", post(vm_dismiss))
         .route("/api/vms/{name}/terminal", get(vm_terminal_ws))
         .route("/api/terminal", get(host_terminal_ws))
+        .route("/api/jobs/output", get(job_output_ws))
         .route("/api/files/places", get(fs_places))
         .route("/api/files/list", get(fs_list))
         .route("/api/files/stat", get(fs_stat))
@@ -1243,7 +1244,32 @@ async fn host_terminal_ws(
     Ok(ws.on_upgrade(move |socket| terminal_bridge(app, socket, req)))
 }
 
-/// `req` is ExecAttach, VmAttach or HostShell: after the agent's Ok the connection carries raw frames.
+#[derive(Deserialize)]
+struct JobQuery {
+    kind: String,
+    #[serde(default)]
+    user: String,
+    #[serde(default)]
+    network: String,
+}
+
+/// A background job's output; same protocol as the terminals, but nothing goes to the job.
+async fn job_output_ws(
+    State(app): State<Arc<App>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Authed(s): Authed,
+    Query(q): Query<JobQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    if !same_origin(&headers, &uri) {
+        return Err(ApiError(StatusCode::FORBIDDEN, ErrorCode::Forbidden, "bad origin".into()));
+    }
+    let req = Request::JobOutput { session: s.token, kind: q.kind, user: q.user, network: q.network };
+    Ok(ws.on_upgrade(move |socket| terminal_bridge(app, socket, req)))
+}
+
+/// `req` is ExecAttach, VmAttach, HostShell or JobOutput: after the agent's Ok the connection carries raw frames.
 async fn terminal_bridge(app: Arc<App>, mut ws: WebSocket, req: Request) {
     use proto::framing::{self, EXEC_DATA, EXEC_EXIT, EXEC_RESIZE};
     let r: anyhow::Result<()> = async {

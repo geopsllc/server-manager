@@ -2,9 +2,9 @@
 //!
 //! Reading uses plain commands (`apt list --upgradable`, `apt-get -s`),
 //! cached until the package lists or the dpkg database change. Changes run in a
-//! transient systemd unit (sm-software) that writes to a log file, so restarting
-//! the agent (a deploy) can never kill dpkg halfway. The agent picks a running
-//! job back up when it starts.
+//! transient systemd unit (sm-software) that writes to a log file (see joblog.rs),
+//! so restarting the agent (a deploy) can never kill dpkg halfway. The agent picks a
+//! running job back up when it starts.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use crate::joblog;
 use proto::{
     AptHistory, AptStatus, AptUpgrade, RebootRequired, SoftwareJob,
     SoftwareOverview, UnattendedUpgrades, validate,
@@ -22,11 +23,10 @@ use tokio::process::Command;
 const UNIT: &str = "sm-software";
 const EXIT_MARK: &str = "__sm_exit=";
 const TITLE_MARK: &str = "## ";
-const LOG_LINES: usize = 400;
 const STAMP: &str = "/var/lib/apt/periodic/update-success-stamp";
 /// Waits for unattended-upgrades instead of failing on the dpkg lock; keeps
 /// changed config files (smb.conf and friends) as they are.
-const APT_OPTS: &[&str] = &["-y", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"];
+const APT_OPTS: &[&str] = &["-y", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Dpkg::Progress-Fancy=1"];
 const ENV: &[(&str, &str)] = &[
     ("DEBIAN_FRONTEND", "noninteractive"),
     // List services that need a restart instead of restarting them mid-upgrade.
@@ -47,6 +47,7 @@ pub struct State {
     pub job: Mutex<Option<SoftwareJob>>,
     apt: tokio::sync::Mutex<Option<((Option<i64>, Option<i64>, Option<i64>), AptCache)>>,
     mock: Option<Mutex<Mock>>,
+    mock_log: Mutex<String>,
 }
 
 impl State {
@@ -56,6 +57,7 @@ impl State {
             job: Mutex::new(None),
             apt: tokio::sync::Mutex::new(None),
             mock: mock.then(|| Mutex::new(Mock::new())),
+            mock_log: Default::default(),
         }
     }
 }
@@ -186,26 +188,22 @@ fn parse_history(text: &str, keep: usize) -> Vec<AptHistory> {
     out
 }
 
-/// The job log: `## title`, output, and `__sm_exit=N` once it's done.
+/// The job log: `## title`, output (its last lines, as plain text), and `__sm_exit=N` once it's done.
 fn parse_log(text: &str) -> (String, Vec<String>, Option<i32>) {
     let mut title = String::new();
     let mut lines = vec![];
     let mut exit = None;
-    for l in text.lines() {
-        // Progress output redraws with \r; keep what ended up on screen.
-        let l = l.rsplit('\r').find(|s| !s.is_empty()).unwrap_or("");
+    for l in joblog::plain(text) {
         if let Some(t) = l.strip_prefix(TITLE_MARK).filter(|_| title.is_empty()) {
             title = t.to_string();
         } else if let Some(c) = l.strip_prefix(EXIT_MARK) {
             exit = c.trim().parse().ok();
         } else {
-            lines.push(l.to_string());
+            lines.push(l);
         }
     }
     let n = lines.len();
-    if n > LOG_LINES {
-        lines.drain(..n - LOG_LINES);
-    }
+    lines.drain(..n.saturating_sub(joblog::TAIL));
     (title, lines, exit)
 }
 
@@ -306,8 +304,8 @@ async fn apt_compute() -> Result<AptCache> {
 /// Whether the job's unit runs: `None` when systemd can't say. While systemd re-executes
 /// itself (its own package's trigger does this mid-upgrade) systemctl fails for a moment
 /// even for running units, and that must not read as "the job is gone".
-async fn unit_state() -> Option<bool> {
-    let o = Command::new("/usr/bin/systemctl").args(["show", "--property=ActiveState", "--value", UNIT]).output().await.ok()?;
+pub(crate) async fn unit_state(unit: &str) -> Option<bool> {
+    let o = Command::new("/usr/bin/systemctl").args(["show", "--property=ActiveState", "--value", unit]).output().await.ok()?;
     if !o.status.success() {
         return None;
     }
@@ -348,7 +346,7 @@ fn finish(st: &State, ok: bool, note: Option<&str>) {
 /// Run `cmds` one after another (stopping at the first failure) as the sm-software unit.
 pub(crate) async fn start(st: &'static State, title: &str, cmds: Vec<Vec<String>>) -> Result<String> {
     if st.mock.is_none() {
-        match unit_state().await {
+        match unit_state(UNIT).await {
             Some(false) => {}
             Some(true) => bail!("another software job is still running"),
             None => bail!("systemd isn't answering right now; try again in a moment"),
@@ -356,10 +354,12 @@ pub(crate) async fn start(st: &'static State, title: &str, cmds: Vec<Vec<String>
     }
     claim(st, title)?;
     if let Some(m) = &st.mock {
+        *st.mock_log.lock().unwrap() = format!("{TITLE_MARK}{title}\n");
         mock_run(st, m, cmds);
         return Ok(format!("{title}…"));
     }
-    let script = script(title, &cmds);
+    // The last job's log: nobody may take it for this one's.
+    let _ = std::fs::remove_file(&st.log);
     let mut args = vec![
         format!("--unit={UNIT}"),
         "--collect".into(),
@@ -370,7 +370,9 @@ pub(crate) async fn start(st: &'static State, title: &str, cmds: Vec<Vec<String>
         "--property=StandardError=inherit".into(),
     ];
     args.extend(ENV.iter().map(|(k, v)| format!("--setenv={k}={v}")));
-    args.extend(["--".into(), "/bin/sh".into(), "-c".into(), script]);
+    args.push("--".into());
+    args.extend(joblog::wrap(&format!("{TITLE_MARK}{title}"), EXIT_MARK));
+    args.extend(["/bin/sh".into(), "-c".into(), script(&cmds)]);
     let out = Command::new("/usr/bin/systemd-run").args(&args).output().await?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -381,13 +383,12 @@ pub(crate) async fn start(st: &'static State, title: &str, cmds: Vec<Vec<String>
     Ok(format!("{title}…"))
 }
 
-/// `sh -c` body: title line, each command echoed then run (stopping at the first
-/// failure), and the exit code as the last line.
-fn script(title: &str, cmds: &[Vec<String>]) -> String {
+/// `sh -c` body: each command echoed (in the accent colour) then run, stopping at the first
+/// failure.
+fn script(cmds: &[Vec<String>]) -> String {
     let q = crate::docker::quote;
     let line = |c: &[String]| c.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ");
-    let body = cmds
-        .iter()
+    cmds.iter()
         .map(|c| {
             let mut shown = vec![];
             let mut skip = false;
@@ -400,11 +401,10 @@ fn script(title: &str, cmds: &[Vec<String>]) -> String {
                     shown.push(a.clone());
                 }
             }
-            format!("echo {} && {}", q(&format!("$ {}", shown.join(" "))), line(c))
+            format!("printf '\\033[38;2;115;191;255m%s\\033[0m\\n' {} && {}", q(&format!("$ {}", shown.join(" "))), line(c))
         })
         .collect::<Vec<_>>()
-        .join(" && ");
-    format!("echo {}\n{{ {body}; }} 2>&1\necho \"{EXIT_MARK}$?\"\n", q(&format!("{TITLE_MARK}{title}")))
+        .join(" && ")
 }
 
 /// Follow the job's log file until it reports its exit code (or the unit is gone).
@@ -417,7 +417,7 @@ fn watch(st: &'static State) {
             let (title, mut lines, mut exit) = read();
             if exit.is_none() {
                 // Stopped only when systemd says so several times running; "can't say" doesn't count.
-                gone = match unit_state().await {
+                gone = match unit_state(UNIT).await {
                     Some(false) => gone + 1,
                     Some(true) => 0,
                     None => gone,
@@ -461,7 +461,7 @@ pub async fn adopt(st: &'static State) {
     // written. The other way round, a job that ends in between (the self-update's last
     // step runs while this agent starts) reads as stopped with no exit code: failed.
     // Can't tell yet (systemd busy): follow it, the watcher decides.
-    let running = unit_state().await != Some(false);
+    let running = unit_state(UNIT).await != Some(false);
     let Ok(raw) = std::fs::read(&st.log) else { return };
     let (title, log, exit) = parse_log(&String::from_utf8_lossy(&raw));
     *st.job.lock().unwrap() = Some(SoftwareJob {
@@ -474,6 +474,15 @@ pub async fn adopt(st: &'static State) {
     if running {
         watch(st);
     }
+}
+
+/// Where its output is, for a page to follow.
+pub fn output_source(st: &'static State) -> joblog::Source {
+    let input = match &st.mock {
+        Some(_) => joblog::Input::Text(Box::new(|| Some(st.mock_log.lock().unwrap().clone()))),
+        None => joblog::Input::File(st.log.clone(), UNIT.into()),
+    };
+    joblog::Source { input, title: TITLE_MARK, exit: EXIT_MARK }
 }
 
 /// The current (or last) software job.
@@ -608,14 +617,11 @@ impl Mock {
 /// Play the job out with fake output and apply its effect to the mock state.
 fn mock_run(st: &'static State, m: &'static Mutex<Mock>, cmds: Vec<Vec<String>>) {
     tokio::spawn(async move {
-        let push = |l: String| {
-            if let Some(j) = st.job.lock().unwrap().as_mut() {
-                j.log.push(l);
-            }
-        };
+        let push = |l: String| *st.mock_log.lock().unwrap() += &l;
         for c in &cmds {
             let words: Vec<&str> = c.iter().map(String::as_str).filter(|a| !a.starts_with('-') && !a.contains("::")).collect();
-            push(format!("$ {}", words.join(" ")));
+            push(format!("\x1b[38;2;115;191;255m$ {}\x1b[0m\r\n", words.join(" ")));
+            tokio::time::sleep(Duration::from_millis(500)).await;
             let verb = words.get(1).copied().unwrap_or("");
             let args: Vec<String> = words.iter().skip(2).map(|s| s.to_string()).collect();
             let lines: Vec<String> = match (words[0], verb) {
@@ -631,9 +637,14 @@ fn mock_run(st: &'static State, m: &'static Mutex<Mock>, cmds: Vec<Vec<String>>)
                 ("apt-get", "autoremove") => m.lock().unwrap().autoremove.iter().map(|p| format!("Removing {p} ...")).collect(),
                 _ => vec![],
             };
-            for l in lines {
-                tokio::time::sleep(Duration::from_millis(350)).await;
-                push(l);
+            let n = lines.len();
+            for (i, l) in lines.into_iter().enumerate() {
+                // A redrawn line, as apt's own progress.
+                for p in (0..=100).step_by(20) {
+                    push(format!("\r\x1b[42;30mProgress: [{:3}%]\x1b[0m", (i * 100 + p) / n));
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                push(format!("\r\x1b[K{l}\r\n"));
             }
             let mut mm = m.lock().unwrap();
             match (words[0], verb) {
@@ -653,10 +664,9 @@ fn mock_run(st: &'static State, m: &'static Mutex<Mock>, cmds: Vec<Vec<String>>)
                 _ => {}
             }
         }
-        if let Some(j) = st.job.lock().unwrap().as_mut() {
-            j.running = false;
-            j.ok = Some(true);
-        }
+        push(format!("{EXIT_MARK}0\n"));
+        set_log(st, "", parse_log(&st.mock_log.lock().unwrap()).1);
+        finish(st, true, None);
     });
 }
 
@@ -709,16 +719,14 @@ mod tests {
 
     #[test]
     fn job_script() {
-        let s = script("Installing 1 update", &[apt_get(&["install", "--only-upgrade", "g++-14"]), vec!["touch".into(), STAMP.into()]]);
-        assert!(s.starts_with("echo '## Installing 1 update'\n"));
-        assert!(s.contains("echo '$ apt-get install --only-upgrade g++-14' && apt-get -y -o DPkg::Lock::Timeout=600"));
-        assert!(s.ends_with("2>&1\necho \"__sm_exit=$?\"\n"));
+        let s = script(&[apt_get(&["install", "--only-upgrade", "g++-14"]), vec!["touch".into(), STAMP.into()]]);
+        assert!(s.contains("'$ apt-get install --only-upgrade g++-14' && apt-get -y -o DPkg::Lock::Timeout=600"));
         // Valid shell, and the exit code of a failing step comes through.
         let ok = std::process::Command::new("/bin/sh").args(["-n", "-c", &s]).status().unwrap();
         assert!(ok.success());
-        let out = std::process::Command::new("/bin/sh").args(["-c", &script("t", &[vec!["true".into()], vec!["sh".into(), "-c".into(), "exit 3".into()], vec!["echo".into(), "never".into()]])]).output().unwrap();
-        let (t, log, exit) = parse_log(&String::from_utf8_lossy(&out.stdout));
-        assert_eq!((t.as_str(), exit), ("t", Some(3)));
+        let out = std::process::Command::new("/bin/sh").args(["-c", &script(&[vec!["true".into()], vec!["sh".into(), "-c".into(), "exit 3".into()], vec!["echo".into(), "never".into()]])]).output().unwrap();
+        let (_, log, _) = parse_log(&String::from_utf8_lossy(&out.stdout));
+        assert_eq!(out.status.code(), Some(3));
         assert_eq!(log, vec!["$ true", "$ sh -c exit 3"]);
     }
 

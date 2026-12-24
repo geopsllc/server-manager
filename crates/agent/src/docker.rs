@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use proto::{
     Container, ContainerDetail, ContainerMount, ContainerOp, DockerEngine, DockerImage,
-    DockerOverview, DockerVolume, InstallStatus, LogLine, PortMap, Watchtower, WatchtowerRun,
+    DockerOverview, DockerVolume, LogLine, PortMap, SoftwareJob, Watchtower, WatchtowerRun,
     WatchtowerSettings, WatchtowerUpdate,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::software;
 
 pub const SOCKET: &str = "/var/run/docker.sock";
 const WT_LABEL: &str = "com.centurylinklabs.watchtower.enable";
@@ -41,8 +43,6 @@ pub struct State {
     /// Where "Run now" output is kept (it isn't in the container's own log), so
     /// those runs still show after the agent restarts.
     pub run_log: std::sync::OnceLock<std::path::PathBuf>,
-    /// Docker install started from the UI.
-    pub install: Mutex<Option<InstallStatus>>,
 }
 
 // ---------------- HTTP over the Unix socket ----------------
@@ -325,7 +325,6 @@ pub async fn overview(e: &Engine, st: &State) -> DockerOverview {
         },
     };
     o.installed = o.engine.is_some() || installed(e);
-    o.install = st.install.lock().unwrap().clone();
     o
 }
 
@@ -1703,8 +1702,10 @@ pub async fn setup_watchtower(e: &Engine, image: &str, new: &WatchtowerSettings)
     Ok("Watchtower is running".into())
 }
 
-/// Install Docker (Ubuntu's docker.io + compose plugin) in the background, or start it.
-pub async fn setup_docker(e: &'static Engine, st: &'static State) -> Result<String> {
+const INSTALL: &str = "Install Docker";
+
+/// Install Docker (Ubuntu's docker.io + compose plugin) as a software job, or start it.
+pub async fn setup_docker(e: &'static Engine, sw: &'static software::State) -> Result<String> {
     if installed(e) {
         if let Engine::Mock(f) = e {
             f.lock().unwrap().running = true;
@@ -1722,83 +1723,26 @@ pub async fn setup_docker(e: &'static Engine, st: &'static State) -> Result<Stri
         }
         return Ok("Docker started".into());
     }
+    let cmds = vec![
+        software::apt_get(&["update"]),
+        software::apt_get(&["install", "--no-install-recommends", "docker.io", "docker-compose-v2"]),
+        ["systemctl", "enable", "--now", "docker.socket", "docker.service"].map(String::from).to_vec(),
+    ];
+    software::start(sw, INSTALL, cmds).await
+}
+
+/// The Docker install, while it's the current (or last) software job.
+pub fn install_job(e: &Engine, sw: &software::State) -> Option<SoftwareJob> {
+    let j = software::job(sw).filter(|j| j.title == INSTALL)?;
+    if let Engine::Mock(f) = e
+        && j.ok == Some(true)
     {
-        let mut i = st.install.lock().unwrap();
-        if i.as_ref().is_some_and(|i| i.running) {
-            bail!("the install is already running");
+        let mut f = f.lock().unwrap();
+        if !f.installed {
+            (f.installed, f.running) = (true, true);
         }
-        *i = Some(InstallStatus {
-            running: true,
-            ok: None,
-            log: vec!["Installing Docker…".into()],
-        });
     }
-    let push = move |line: String| {
-        if let Some(i) = st.install.lock().unwrap().as_mut() {
-            i.log.push(line);
-            let n = i.log.len();
-            if n > 200 {
-                i.log.drain(..n - 200);
-            }
-        }
-    };
-    tokio::spawn(async move {
-        let r: Result<()> = async {
-            if let Engine::Mock(f) = e {
-                for l in ["Reading package lists...", "The following NEW packages will be installed:", "  containerd docker-compose-v2 docker.io runc", "Setting up docker.io ...", "Created symlink /etc/systemd/system/sockets.target.wants/docker.socket"] {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    push(l.into());
-                }
-                let mut f = f.lock().unwrap();
-                f.installed = true;
-                f.running = true;
-                return Ok(());
-            }
-            let steps: [(&str, &[&str]); 3] = [
-                ("/usr/bin/apt-get", &["update"]),
-                ("/usr/bin/apt-get", &["install", "-y", "--no-install-recommends", "docker.io", "docker-compose-v2"]),
-                ("/usr/bin/systemctl", &["enable", "--now", "docker.socket", "docker.service"]),
-            ];
-            for (prog, args) in steps {
-                push(format!("$ {} {}", prog.rsplit('/').next().unwrap_or(prog), args.join(" ")));
-                let mut child = tokio::process::Command::new(prog)
-                    .args(args)
-                    .env("DEBIAN_FRONTEND", "noninteractive")
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()?;
-                let mut out = tokio::io::BufReader::new(child.stdout.take().unwrap());
-                let mut err = tokio::io::BufReader::new(child.stderr.take().unwrap());
-                let (mut a, mut b) = (String::new(), String::new());
-                loop {
-                    use tokio::io::AsyncBufReadExt;
-                    tokio::select! {
-                        n = out.read_line(&mut a) => { if n? == 0 { break } push(a.trim_end().to_string()); a.clear(); }
-                        n = err.read_line(&mut b) => { if n? > 0 { push(b.trim_end().to_string()); b.clear(); } }
-                    }
-                }
-                let mut rest = String::new();
-                tokio::io::AsyncReadExt::read_to_string(&mut err, &mut rest).await?;
-                rest.lines().for_each(|l| push(l.to_string()));
-                let status = child.wait().await?;
-                if !status.success() {
-                    bail!("{} failed ({status})", prog.rsplit('/').next().unwrap_or(prog));
-                }
-            }
-            Ok(())
-        }
-        .await;
-        let mut i = st.install.lock().unwrap();
-        if let Some(i) = i.as_mut() {
-            i.running = false;
-            i.ok = Some(r.is_ok());
-            i.log.push(match &r {
-                Ok(()) => "Docker is installed and running.".into(),
-                Err(err) => format!("Install failed: {err:#}"),
-            });
-        }
-    });
-    Ok("Installing Docker; this takes a minute or two".into())
+    Some(j)
 }
 
 /// Apply settings as WATCHTOWER_* env vars (dropping the equivalent flags) and recreate.

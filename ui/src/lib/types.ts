@@ -341,7 +341,7 @@ export interface DockerOverview {
   engine: { version: string; api_version: string; storage_driver: string; root_dir: string; images: number } | null;
   error: string | null;
   installed: boolean;
-  install: { running: boolean; ok: boolean | null; log: string[] } | null;
+  install: SoftwareJob | null;
   containers: Container[];
   watchtower: Watchtower | null;
   bridges?: Record<string, string>;
