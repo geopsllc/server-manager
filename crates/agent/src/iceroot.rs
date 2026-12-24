@@ -883,25 +883,7 @@ fn parse_doctor(text: &str, code: i32) -> IceDoctor {
     }
 }
 
-pub(crate) fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\x1b' {
-            if it.peek() == Some(&'[') {
-                it.next();
-                for d in it.by_ref() {
-                    if d.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
+pub(crate) use crate::joblog::strip_ansi;
 
 // ---------- running the tool ----------
 
@@ -1090,6 +1072,17 @@ pub(crate) async fn unit_running(unit: &str) -> bool {
     output(c, Duration::from_secs(5)).await.is_ok_and(|o| o.status.success())
 }
 
+/// A job's output, for a page to follow.
+pub fn output_source(st: &'static State, user: &str, net: &str) -> Option<crate::joblog::Source> {
+    let input = if st.mock {
+        let (user, net) = (user.to_string(), net.to_string());
+        crate::joblog::Input::Text(Box::new(move || crate::mock_iceroot::job_text(st, &user, &net)))
+    } else {
+        crate::joblog::Input::File(job_log(st, user, net), job_unit(user, net))
+    };
+    Some(crate::joblog::Source { input, title: TITLE_MARK, exit: EXIT_MARK })
+}
+
 /// Running or last finished jobs, from their log files.
 async fn jobs(st: &State) -> Vec<IceJob> {
     let mut out = vec![];
@@ -1108,10 +1101,9 @@ async fn jobs(st: &State) -> Vec<IceJob> {
 /// A job from its log: the title line, the tool's output (its "==> " lines are
 /// the steps) and the exit line.
 pub fn parse_job(user: &str, net: &str, text: &str, running: bool, started: i64) -> IceJob {
-    let clean = strip_ansi(text);
     let mut j = IceJob { user: user.into(), network: net.into(), running, started, ..Default::default() };
     let mut log = vec![];
-    for l in clean.lines() {
+    for l in crate::joblog::plain(text) {
         if let Some(t) = l.strip_prefix(TITLE_MARK) {
             let mut parts = t.split('\t');
             j.title = parts.next().unwrap_or("").to_string();
@@ -1134,7 +1126,7 @@ pub fn parse_job(user: &str, net: &str, text: &str, running: bool, started: i64)
                 last.state = "warn".into();
             }
         }
-        log.push(l.to_string());
+        log.push(l);
     }
     let ended = j.exit.is_some() || !running;
     if ended {
@@ -1155,7 +1147,7 @@ pub fn parse_job(user: &str, net: &str, text: &str, running: bool, started: i64)
             log.push("The job stopped before it finished.".into());
         }
     }
-    let skip = log.len().saturating_sub(500);
+    let skip = log.len().saturating_sub(crate::joblog::TAIL);
     j.log = log.split_off(skip);
     j
 }
@@ -1219,17 +1211,12 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
         format!("--property=StandardOutput=truncate:{}", log.display()),
         "--property=StandardError=inherit".into(),
     ];
-    for e in user_env(&a, n.name).into_iter().chain(["NO_COLOR=1".into(), "TERM=dumb".into(), "ROOT_CONTROL_FIREWALL=skip".into()]) {
+    for e in user_env(&a, n.name).into_iter().chain(["ROOT_CONTROL_FIREWALL=skip".into()]) {
         cmd.push(format!("--setenv={e}"));
     }
-    cmd.extend([
-        "--".into(),
-        "/bin/bash".into(),
-        "-c".into(),
-        job_script(n.name),
-        "iceroot-job".into(),
-        head,
-    ]);
+    cmd.push("--".into());
+    cmd.extend(crate::joblog::wrap(&format!("{TITLE_MARK}{head}"), EXIT_MARK));
+    cmd.extend(["/bin/bash".into(), "-c".into(), job_script(n.name), "iceroot-job".into()]);
     cmd.extend(args.iter().cloned());
     let mut c = std::process::Command::new("/usr/bin/systemd-run");
     c.args(&cmd);
@@ -1241,18 +1228,21 @@ pub async fn start_job(st: &'static State, user: &str, network: &str, args: Vec<
     Ok(format!("{title}…"))
 }
 
-/// The job's shell: its title line, then (for `tool-install`) the clone and the
-/// alias a first run from a terminal would add, then the command, then its exit code.
+/// A step line in a job's script, coloured as root-control prints its own.
+pub(crate) const STEP_FN: &str = r#"step() { printf '\033[38;2;115;191;255m==>\033[0m %s\n' "$*"; }"#;
+
+/// The job's shell: (for `tool-install`) the clone and the alias a first run from a
+/// terminal would add, then the command.
 fn job_script(net: &str) -> String {
     format!(
-        r#"printf '{TITLE_MARK}%s\n' "$1"; shift
+        r#"{STEP_FN}
 rc="$HOME/{TOOL_DIR}/root-control"
 tbw() {{
   t=""
   for p in /usr/local/bin/root-tbw "$HOME/.local/bin/root-tbw"; do [ -x "$p" ] && {{ t=$p; break; }}; done
   [ -n "$t" ] || {{ echo "root-tbw isn't installed"; return 1; }}
   case "$1" in
-    apply) "$t" check || return; echo; "$t" reload || echo "==> The service isn't running: the settings apply when it starts" ;;
+    apply) "$t" check || return; echo; "$t" reload || step "The service isn't running: the settings apply when it starts" ;;
     logs) "$t" logs -n 200 ;;
     *) "$t" "$1" ;;
   esac
@@ -1260,7 +1250,7 @@ tbw() {{
 job() {{
   if [ "$1" = tbw ]; then tbw "$2"; return; fi
   if [ "$1" = tbw-install ]; then
-    echo "==> Installing root-tbw from {TBW_INSTALL}"
+    step "Installing root-tbw from {TBW_INSTALL}"
     echo "    rootless (a user service, ~/.local/bin), in shadow mode: nothing is sent until payouts are enabled"
     f=$(mktemp) || return
     curl --proto =https --tlsv1.2 -fsSL -o "$f" {TBW_INSTALL} || {{ rm -f "$f"; return 1; }}
@@ -1272,15 +1262,15 @@ job() {{
   fi
   if [ "$1" = tool-install ]; then
     shift
-    echo "==> Cloning {TOOL_URL} into ~/{TOOL_DIR}"
+    step "Cloning {TOOL_URL} into ~/{TOOL_DIR}"
     git clone {TOOL_URL} "$HOME/{TOOL_DIR}" || return
-    echo "==> Adding the rcontrol alias and tab completion to ~/.bashrc"
+    step "Adding the rcontrol alias and tab completion to ~/.bashrc"
     /bin/bash "$rc" alias || return
     [ $# -gt 0 ] || {{ /bin/bash "$rc" version; return; }}
   fi
   /bin/bash "$rc" --network {net} --yes "$@"
 }}
-job "$@" < /dev/null 2>&1; echo "{EXIT_MARK}$?""#
+job "$@""#
     )
 }
 

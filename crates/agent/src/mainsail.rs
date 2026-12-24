@@ -19,7 +19,8 @@ use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsChec
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::iceroot::{Account, EXIT_MARK, TITLE_MARK, amount_ok, candidates, dir_size, now, output, parse_job, parse_tbw_check, peers, read_plain, runuser, safe, space, strip_ansi, tbw_error, toml_get, toml_set, toml_str, unit_running, write_as};
+use crate::joblog::{self, ARG};
+use crate::iceroot::{Account, EXIT_MARK, STEP_FN, TITLE_MARK, amount_ok, candidates, dir_size, now, output, parse_job, parse_tbw_check, peers, read_plain, runuser, safe, space, strip_ansi, tbw_error, toml_get, toml_set, toml_str, unit_running, write_as};
 use crate::software;
 
 const TOOL_DIR: &str = "core-control";
@@ -817,6 +818,17 @@ fn done_job(st: &State, user: &str, args: &[String], step: &str, out: &str, code
     Ok(title(args))
 }
 
+/// A job's output, for a page to follow.
+pub fn output_source(st: &'static State, user: &str) -> Option<joblog::Source> {
+    let input = if st.mock {
+        let user = user.to_string();
+        joblog::Input::Text(Box::new(move || crate::mock_mainsail::job_text(st, &user)))
+    } else {
+        joblog::Input::File(job_log(st, user), job_unit(user))
+    };
+    Some(joblog::Source { input, title: TITLE_MARK, exit: EXIT_MARK })
+}
+
 pub async fn start_job(st: &'static State, sw: &'static software::State, user: &str, args: Vec<String>) -> Result<String> {
     check_args(&args)?;
     if st.mock {
@@ -903,10 +915,12 @@ async fn spawn_job(a: &Account, unit: &str, log: &Path, args: &[String], extra_e
         format!("--property=StandardOutput=truncate:{}", log.display()),
         "--property=StandardError=inherit".into(),
     ];
-    for e in env(a).into_iter().chain(["TERM=dumb".into()]).chain(extra_env.iter().cloned()) {
+    for e in env(a).into_iter().chain(extra_env.iter().cloned()) {
         cmd.push(format!("--setenv={e}"));
     }
-    cmd.extend(["--".into(), "/bin/bash".into(), "-c".into(), job_script(), "mainsail-job".into(), head]);
+    cmd.push("--".into());
+    cmd.extend(joblog::wrap(&format!("{TITLE_MARK}{head}"), EXIT_MARK));
+    cmd.extend(["/bin/bash".into(), "-c".into(), job_script(), "mainsail-job".into()]);
     cmd.extend(args.iter().cloned());
     let mut c = std::process::Command::new("/usr/bin/systemd-run");
     c.args(&cmd);
@@ -921,7 +935,7 @@ async fn spawn_job(a: &Account, unit: &str, log: &Path, args: &[String], extra_e
 /// there), ark-tbw with its config. core-control's "Already up-to-date." is a success.
 fn job_script() -> String {
     format!(
-        r#"printf '{TITLE_MARK}%s\n' "$1"; shift
+        r#"{STEP_FN}
 cc() {{ ( cd "$HOME/{TOOL_DIR}" && /bin/bash ./ccontrol.sh "$@" ); }}
 tbw() {{
   t=""
@@ -933,32 +947,32 @@ job() {{
   case "$1" in
     update)
       case "$2" in
-        core) echo "==> ccontrol update core" ;;
-        self) echo "==> ccontrol update self" ;;
-        *) echo "==> ccontrol update check" ;;
+        core) step "ccontrol update core" ;;
+        self) step "ccontrol update self" ;;
+        *) step "ccontrol update check" ;;
       esac
       f=$(mktemp) || return
-      cc update "$2" 2>&1 | tee "$f"; r=${{PIPESTATUS[0]}}
+      ( cd "$HOME/{TOOL_DIR}" && "$SM_PTY" {ARG} -- /bin/bash ./ccontrol.sh update "$2" ) | tee "$f"; r=${{PIPESTATUS[0]}}
       grep -q "Already up-to-date" "$f" && r=0
       rm -f "$f"; return $r ;;
     logs)
-      echo "==> The last 200 lines of pm2's mainsail log"
+      step "The last 200 lines of pm2's mainsail log"
       tail -n 200 "$HOME/.pm2/logs/mainsail-out.log"
       if [ -s "$HOME/.pm2/logs/mainsail-error.log" ]; then
-        echo "==> The last 50 lines of its error log"; tail -n 50 "$HOME/.pm2/logs/mainsail-error.log"
+        step "The last 50 lines of its error log"; tail -n 50 "$HOME/.pm2/logs/mainsail-error.log"
       fi ;;
     secret-set)
-      echo "==> ccontrol secret set - (the mnemonic comes on stdin)"
+      step "ccontrol secret set - (the mnemonic comes on stdin)"
       [ -r "$SM_SECRET" ] || {{ echo "the mnemonic is gone: set it again"; return 1; }}
       cc secret set - < "$SM_SECRET"; r=$?
       rm -f "$SM_SECRET"; return $r ;;
-    secret-clear) echo "==> ccontrol secret clear"; cc secret clear ;;
-    tbw-share) echo "==> ark-tbw share set $2"; tbw share set "$2" && tbw share ;;
+    secret-clear) step "ccontrol secret clear"; cc secret clear ;;
+    tbw-share) step "ark-tbw share set $2"; tbw share set "$2" && tbw share ;;
     tbw)
-      echo "==> ark-tbw $2"
+      step "ark-tbw $2"
       tbw "$2" ;;
     tbw-install)
-      echo "==> Installing ark-tbw from {TBW_INSTALL}"
+      step "Installing ark-tbw from {TBW_INSTALL}"
       echo "    rootless (a user service, ~/.local/bin), in shadow mode: nothing is sent until payouts are enabled"
       f=$(mktemp) || return
       curl --proto =https --tlsv1.2 -fsSL -o "$f" {TBW_INSTALL} || {{ rm -f "$f"; return 1; }}
@@ -966,10 +980,10 @@ job() {{
       keep=$5; [ "$keep" = - ] && keep=""
       TBW_VALIDATOR="$2" TBW_API="$api" TBW_SHARE="$4" TBW_KEEP="$keep" /bin/bash "$f" --rootless -y; r=$?
       rm -f "$f"; return $r ;;
-    *) echo "==> ccontrol $1"; cc "$@" ;;
+    *) step "ccontrol $1"; cc "$@" ;;
   esac
 }}
-job "$@" < /dev/null 2>&1; echo "{EXIT_MARK}$?""#
+job "$@""#
     )
 }
 

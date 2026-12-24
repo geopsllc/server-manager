@@ -17,6 +17,7 @@ mod fstab;
 mod iceroot;
 mod mainsail;
 mod incus;
+mod joblog;
 mod journal;
 mod mdstat;
 mod mock;
@@ -106,8 +107,17 @@ pub struct Agent {
     ui_layout: std::path::PathBuf,
 }
 
+fn main() -> Result<()> {
+    // A background job's terminal (joblog.rs): this process then only runs that command.
+    let mut argv = std::env::args_os();
+    if argv.nth(1).is_some_and(|a| a == joblog::ARG) {
+        std::process::exit(joblog::main(argv));
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     // Under systemd the journal adds the time, and colour codes would end up in it.
     let journal = std::env::var_os("JOURNAL_STREAM").is_some();
     let log = tracing_subscriber::fmt()
@@ -305,6 +315,23 @@ async fn terminal(engine: &docker::Engine, mut conn: Conn<UnixStream>, shell: do
         }
     }
     Ok(())
+}
+
+/// The output of a background job, for whoever may see the page it's on.
+fn job_output(agent: &Agent, session: &str, kind: &str, user: &str, network: &str) -> Result<joblog::Source, Response> {
+    let unknown = || err(ErrorCode::Invalid, "no such job");
+    if kind == "software" {
+        agent.sessions.check(session, Need::Viewer)?;
+        return Ok(software::output_source(agent.software));
+    }
+    agent.sessions.check(session, Need::Admin)?;
+    match kind {
+        "iceroot" => iceroot::output_source(agent.iceroot, user, network),
+        "mainsail" => mainsail::output_source(agent.mainsail, user),
+        "ark" => ark::output_source(agent.ark, user),
+        _ => None,
+    }
+    .ok_or_else(unknown)
 }
 
 async fn vm_attach(agent: &Agent, session: &str, name: &str, kind: VmTerm, cols: u16, rows: u16) -> Result<incus::Term, Response> {
@@ -586,6 +613,18 @@ async fn serve(agent: Arc<Agent>, stream: UnixStream) -> Result<()> {
                 Ok((pty, io)) => {
                     framing::send(&mut conn, &Response::Ok).await?;
                     return host_terminal(conn, pty, io).await;
+                }
+                Err(resp) => {
+                    framing::send(&mut conn, &resp).await?;
+                    continue;
+                }
+            }
+        }
+        if let Request::JobOutput { session, kind, user, network } = &req {
+            match job_output(&agent, session, kind, user, network) {
+                Ok(src) => {
+                    framing::send(&mut conn, &Response::Ok).await?;
+                    return joblog::follow(conn, src).await;
                 }
                 Err(resp) => {
                     framing::send(&mut conn, &resp).await?;
@@ -1039,9 +1078,11 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         // ---------------- Docker ----------------
         Request::Docker { session } => {
             require!(agent, &session, Need::Viewer);
-            Ok(Response::Docker(
-                docker::overview(agent.docker, agent.docker_state).await,
-            ))
+            // First: it also finishes the preview's install.
+            let install = docker::install_job(agent.docker, agent.software);
+            let mut o = docker::overview(agent.docker, agent.docker_state).await;
+            o.install = install;
+            Ok(Response::Docker(o))
         }
         Request::Security { session, hours } => {
             // Admin: it lists user names and where people log in from.
@@ -1502,7 +1543,7 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             incus::dismiss(agent.incus, &name);
             Ok(Response::Ok)
         }
-        Request::VmAttach { .. } | Request::HostShell { .. } => Ok(err(ErrorCode::Invalid, "terminals need their own connection")),
+        Request::VmAttach { .. } | Request::HostShell { .. } | Request::JobOutput { .. } => Ok(err(ErrorCode::Invalid, "terminals need their own connection")),
         Request::FsPlaces { session } => {
             let s = require!(agent, &session, Need::Admin);
             let home = if agent.mock {
@@ -1773,7 +1814,7 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, "install/start docker");
             Ok(done(
-                docker::setup_docker(agent.docker, agent.docker_state).await,
+                docker::setup_docker(agent.docker, agent.software).await,
             ))
         }
         Request::SmartTest { session, disk, kind } => {

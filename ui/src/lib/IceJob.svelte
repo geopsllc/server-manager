@@ -32,16 +32,6 @@
   } = $props();
 
   let busy = $state(false);
-  let logEl = $state<HTMLElement>();
-  let follow = $state(true);
-
-  $effect(() => {
-    void job?.log.length;
-    if (logEl && follow) logEl.scrollTop = logEl.scrollHeight;
-  });
-  function onScroll() {
-    if (logEl) follow = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
-  }
 
   const phase = $derived(!job ? 'starting' : job.running ? 'running' : job.ok ? 'done' : 'failed');
   const pill = $derived(!job || job.running ? 'warn' : job.ok ? 'ok' : 'bad');
@@ -86,7 +76,6 @@
     const clone = 'git clone https://github.com/geopsllc/root-control ~/root-control && ~/root-control/root-control alias';
     return args.length > 1 ? `${clone} && ${rc(args.slice(1))}` : clone;
   }
-  const lineCls = (l: string) => (l.startsWith('==> ') ? 'step' : l.startsWith('error:') || l.startsWith('FAIL') ? 'bad' : l.startsWith('warning:') || l.startsWith('WARN') ? 'warn' : '');
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
@@ -112,13 +101,9 @@
           {/each}
         </ol>
       {/if}
-      <div class="body" bind:this={logEl} onscroll={onScroll}>
-        {#if !job}
-          <div class="faint">Starting the job…</div>
-        {:else if !job.log.length}
-          <div class="faint">{job.running ? 'No output yet.' : 'No output.'}</div>
-        {:else}
-          {#each job.log as l}<div class={lineCls(l)}>{l || ' '}</div>{/each}
+      <div class="body">
+        {#if job}
+          {#await import('./JobTerminal.svelte') then m}<m.default job={{ kind: base.slice(1), user, network }} />{/await}
         {/if}
       </div>
     </div>
@@ -126,9 +111,11 @@
       {#if job && !job.running && job.ok === false}
         <span class="bad-text">{job.exit == null ? 'The job stopped before it finished.' : `Failed (exit ${job.exit}); the output says why.`}</span>
       {:else if job?.running}
-        <span class="faint">Closing this leaves the job running; reopen it from the node's header.</span>
+        <span class="faint">It keeps running if you close this window.</span>
       {:else if job}
         <span class="ok-text">Finished.</span>
+      {:else}
+        <span class="faint">Starting…</span>
       {/if}
     </div>
   </div>
@@ -152,10 +139,7 @@
   .mark { width: 16px; height: 18px; display: inline-grid; place-items: center; font-weight: 700; flex: none; }
   .spin { width: 11px; height: 11px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .body { flex: 1; min-width: 0; overflow: auto; padding: 8px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .body .step { color: var(--accent); }
-  .body .warn { color: var(--warn); }
-  .body .bad { color: var(--bad); }
+  .body { flex: 1; min-width: 0; min-height: 0; display: flex; background: var(--bg-2); }
   .foot { padding: 8px 14px; border-top: 1px solid var(--border); min-height: 18px; }
   .small { font-size: 12px; }
   .faint { color: var(--faint); font-weight: 400; }

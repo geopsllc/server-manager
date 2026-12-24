@@ -61,23 +61,29 @@ pub fn login_command(user: &str, mock: bool) -> Command {
     c
 }
 
-pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> Result<(Pty, Io)> {
+/// A new terminal: our end (non-blocking) and the program's.
+pub fn open(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut m, mut s): (libc::c_int, libc::c_int) = (-1, -1);
     let ws = winsize(cols, rows);
     let r = unsafe {
         libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut::<libc::termios>() as _, (&ws as *const libc::winsize).cast_mut() as _)
     };
     if r != 0 {
-        return Err(io::Error::last_os_error()).context("openpty");
+        return Err(io::Error::last_os_error());
     }
-    let master = Arc::new(unsafe { OwnedFd::from_raw_fd(m) });
-    let slave = unsafe { OwnedFd::from_raw_fd(s) };
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
     unsafe {
         libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC);
         libc::fcntl(s, libc::F_SETFD, libc::FD_CLOEXEC);
         let fl = libc::fcntl(m, libc::F_GETFL);
         libc::fcntl(m, libc::F_SETFL, fl | libc::O_NONBLOCK);
     }
+    Ok((master, slave))
+}
+
+pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> Result<(Pty, Io)> {
+    let (master, slave) = open(cols, rows).context("openpty")?;
+    let master = Arc::new(master);
     cmd.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
     unsafe {
         cmd.pre_exec(|| {

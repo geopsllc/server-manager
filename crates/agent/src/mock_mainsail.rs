@@ -234,25 +234,37 @@ pub fn start_job(st: &State, user: &str, args: Vec<String>) -> Result<String> {
     Ok(format!("{t}…"))
 }
 
+/// What a job has printed so far, and whether it's still running.
+fn text_of(secs: f32, args: &[String]) -> (String, bool) {
+    let steps = script(args);
+    let shown = ((secs / STEP_SECS) as usize + 1).min(steps.len());
+    let running = secs < steps.len() as f32 * STEP_SECS;
+    let mut text = format!("@@title {}\n", std::iter::once(title(args)).chain(args.iter().cloned()).collect::<Vec<_>>().join("\t"));
+    for (i, (step, out)) in steps.iter().take(shown).enumerate() {
+        if !step.is_empty() {
+            text += &format!("\x1b[38;2;115;191;255m==>\x1b[0m {step}\r\n");
+        }
+        if i + 1 < shown || !running {
+            text += &format!("{}\r\n", out.replace('\n', "\r\n"));
+        }
+    }
+    if !running {
+        text += "@@exit 0\n";
+    }
+    (text, running)
+}
+
+pub fn job_text(st: &State, user: &str) -> Option<String> {
+    st.mock_jobs.lock().unwrap().get(user).map(|(t, _, args)| text_of(t.elapsed().as_secs_f32(), args).0)
+}
+
 fn jobs(st: &State) -> Vec<proto::IceJob> {
     st.mock_jobs
         .lock()
         .unwrap()
         .iter()
         .map(|(user, (t, started, args))| {
-            let steps = script(args);
-            let shown = ((t.elapsed().as_secs_f32() / STEP_SECS) as usize + 1).min(steps.len());
-            let running = t.elapsed().as_secs_f32() < steps.len() as f32 * STEP_SECS;
-            let mut text = format!("@@title {}\n", std::iter::once(title(args)).chain(args.iter().cloned()).collect::<Vec<_>>().join("\t"));
-            for (i, (step, out)) in steps.iter().take(shown).enumerate() {
-                text += &format!("==> {step}\n");
-                if i + 1 < shown || !running {
-                    text += &format!("{out}\n");
-                }
-            }
-            if !running {
-                text += "@@exit 0\n";
-            }
+            let (text, running) = text_of(t.elapsed().as_secs_f32(), args);
             crate::iceroot::parse_job(user, "mainsail", &text, running, *started)
         })
         .collect()

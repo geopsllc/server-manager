@@ -20,7 +20,8 @@ use proto::{ArkNode, ArkOverview, C3Block, C3Paid, C3Payee, C3Run, C3Tbw, C3TbwC
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::iceroot::{Account, EXIT_MARK, TITLE_MARK, candidates, now, output, parse_job, peers, read_plain, runuser, safe, space, strip_ansi, unit_running};
+use crate::joblog::{self, ARG};
+use crate::iceroot::{Account, EXIT_MARK, STEP_FN, TITLE_MARK, candidates, now, output, parse_job, peers, read_plain, runuser, safe, space, strip_ansi, unit_running};
 use crate::mainsail::{conf_get, curl, git_branch, pm2_line, read_tail, unit_running_sync};
 
 const TOOL_DIR: &str = "core-control";
@@ -1077,6 +1078,17 @@ fn open_log(st: &State, user: &str) -> Result<PathBuf> {
     Ok(log)
 }
 
+/// A job's output, for a page to follow.
+pub fn output_source(st: &'static State, user: &str) -> Option<joblog::Source> {
+    let input = if st.mock {
+        let user = user.to_string();
+        joblog::Input::Text(Box::new(move || crate::mock_ark::job_text(st, &user)))
+    } else {
+        joblog::Input::File(job_log(st, user), job_unit(user))
+    };
+    Some(joblog::Source { input, title: TITLE_MARK, exit: EXIT_MARK })
+}
+
 pub async fn start_job(st: &'static State, user: &str, args: Vec<String>) -> Result<String> {
     check_args(&args)?;
     if st.mock {
@@ -1117,10 +1129,12 @@ async fn spawn_job(a: &Account, unit: &str, log: &Path, args: &[String], extra_e
         format!("--property=StandardOutput=truncate:{}", log.display()),
         "--property=StandardError=inherit".into(),
     ];
-    for e in env(a).into_iter().chain(["TERM=dumb".into()]).chain(extra_env.iter().cloned()) {
+    for e in env(a).into_iter().chain(extra_env.iter().cloned()) {
         cmd.push(format!("--setenv={e}"));
     }
-    cmd.extend(["--".into(), "/bin/bash".into(), "-c".into(), job_script(), "ark-job".into(), head]);
+    cmd.push("--".into());
+    cmd.extend(joblog::wrap(&format!("{TITLE_MARK}{head}"), EXIT_MARK));
+    cmd.extend(["/bin/bash".into(), "-c".into(), job_script(), "ark-job".into()]);
     cmd.extend(args.iter().cloned());
     let mut c = std::process::Command::new("/usr/bin/systemd-run");
     c.args(&cmd);
@@ -1135,48 +1149,48 @@ async fn spawn_job(a: &Account, unit: &str, log: &Path, args: &[String], extra_e
 /// through pm2 by their names. core-control's "Already up-to-date." is a success.
 fn job_script() -> String {
     format!(
-        r#"printf '{TITLE_MARK}%s\n' "$1"; shift
+        r#"{STEP_FN}
 cc() {{ ( cd "$HOME/{TOOL_DIR}" && /bin/bash ./ccontrol.sh "$@" ); }}
 job() {{
   case "$1" in
     update)
-      echo "==> ccontrol update $2"
+      step "ccontrol update $2"
       f=$(mktemp) || return
-      cc update "$2" 2>&1 | tee "$f"; r=${{PIPESTATUS[0]}}
+      ( cd "$HOME/{TOOL_DIR}" && "$SM_PTY" {ARG} -- /bin/bash ./ccontrol.sh update "$2" ) | tee "$f"; r=${{PIPESTATUS[0]}}
       grep -q "Already up-to-date" "$f" && r=0
       rm -f "$f"; return $r ;;
     logs)
       for p in relay forger; do
-        echo "==> The last 100 lines of pm2's $SM_CORE-$p log"
+        step "The last 100 lines of pm2's $SM_CORE-$p log"
         tail -n 100 "$HOME/.pm2/logs/$SM_CORE-$p-out.log"
         if [ -s "$HOME/.pm2/logs/$SM_CORE-$p-error.log" ]; then
-          echo "==> The last 30 lines of its error log"; tail -n 30 "$HOME/.pm2/logs/$SM_CORE-$p-error.log"
+          step "The last 30 lines of its error log"; tail -n 30 "$HOME/.pm2/logs/$SM_CORE-$p-error.log"
         fi
       done ;;
     secret-set)
-      echo "==> ccontrol secret set - (the passphrase comes on stdin)"
+      step "ccontrol secret set - (the passphrase comes on stdin)"
       [ -r "$SM_SECRET" ] || {{ echo "the passphrase is gone: set it again"; return 1; }}
       cc secret set - < "$SM_SECRET"; r=$?
       rm -f "$SM_SECRET"
       [ $r = 0 ] && echo "The forger uses it once it restarts: restart the forger when it suits you."
       return $r ;;
-    secret-clear) echo "==> ccontrol secret clear"; cc secret clear ;;
+    secret-clear) step "ccontrol secret clear"; cc secret clear ;;
     tbw)
       set -- $2 $SM_TBW_APPS
       case "$1" in
         start)
-          echo "==> pm2 start $2 $3"
+          step "pm2 start $2 $3"
           if pm2 describe "$2" >/dev/null 2>&1; then pm2 start "$2" "$3"; else ( cd "$SM_TBW_DIR/core" && pm2 start apps.json ); fi || return
           pm2 save ;;
         *)
-          echo "==> pm2 $1 $2 $3"
+          step "pm2 $1 $2 $3"
           pm2 "$1" "$2" "$3" || return
           pm2 save ;;
       esac ;;
-    *) echo "==> ccontrol $*"; cc "$@" ;;
+    *) step "ccontrol $*"; cc "$@" ;;
   esac
 }}
-job "$@" < /dev/null 2>&1; echo "{EXIT_MARK}$?""#
+job "$@""#
     )
 }
 
