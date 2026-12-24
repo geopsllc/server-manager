@@ -54,6 +54,10 @@ const COMMANDS: &[&str] = &[
 ];
 const ROLES: &[&str] = &["relay", "forger"];
 const DOCTOR_EVERY: Duration = Duration::from_secs(600);
+/// How much later than due the doctor and root-tbw's status may be before they count as old
+/// (the doctor takes its time).
+const DOCTOR_GRACE: Duration = Duration::from_secs(120);
+const TBW_GRACE: Duration = Duration::from_secs(30);
 const SIZE_EVERY: Duration = Duration::from_secs(600);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
 const RELIABILITY_EVERY: Duration = Duration::from_secs(300);
@@ -95,6 +99,8 @@ struct Slow {
     version: Option<(SystemTime, String)>,
     size: Option<(Instant, u64)>,
     doctor: Option<(Instant, IceDoctor)>,
+    /// The doctor's last run gave no report: nothing to wait for.
+    no_doctor: bool,
     validator: Option<(Instant, Option<IceValidator>, String)>,
     reliability: Option<(Instant, String, Option<u64>, Option<u64>, String)>,
     /// When `root-control update` last ran (wall clock, to compare with job logs), and its report.
@@ -396,13 +402,20 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
         let s = slow.get(&key);
         nd.doctor = s.and_then(|s| s.doctor.as_ref()).map(|d| d.1.clone());
         nd.data_size = s.and_then(|s| s.size).map(|s| s.1);
+        if nd.binary && !s.is_some_and(|s| s.no_doctor || s.doctor.as_ref().is_some_and(|d| d.0.elapsed() <= DOCTOR_EVERY + DOCTOR_GRACE)) {
+            nd.updating.push("doctor".into());
+        }
     }
     let stale_doctor = st.slow.lock().unwrap().get(&key).and_then(|s| s.doctor.as_ref().map(|d| d.0.elapsed())).is_none_or(|e| e > DOCTOR_EVERY);
     if nd.binary && stale_doctor {
         let (a2, key2) = (a.clone(), key.clone());
         spawn_once(st, format!("{key}/doctor"), async move {
-            if let Some(d) = doctor(&a2, n).await {
-                st.slow.lock().unwrap().entry(key2).or_default().doctor = Some((Instant::now(), d));
+            let d = doctor(&a2, n).await;
+            let mut slow = st.slow.lock().unwrap();
+            let s = slow.entry(key2).or_default();
+            s.no_doctor = d.is_none();
+            if let Some(d) = d {
+                s.doctor = Some((Instant::now(), d));
             }
         });
     }
@@ -1718,6 +1731,7 @@ async fn tbw_all(st: &'static State) -> Vec<IceTbw> {
         if let Some((_, at, status, err)) = &cached {
             (t.read_at, t.status, t.error) = (*at, status.clone(), err.clone());
         }
+        t.updating = cached.as_ref().is_none_or(|c| c.0.elapsed() > TBW_EVERY + TBW_GRACE);
         if cached.as_ref().is_none_or(|c| c.0.elapsed() > TBW_EVERY) {
             let a2 = a.clone();
             spawn_once(st, format!("{}/tbw", a.name), async move {

@@ -113,6 +113,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> IceOverview {
             p2p_port: 17668,
             tool: if ran(st, &["update", "self"]) { "0.1.1" } else { "0.1.0" }.into(),
             updates: Some(updates(st, t)),
+            updating: vec![],
         }],
     }
 }
@@ -339,6 +340,7 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<IceTbw> {
         .collect();
     let version = if upgraded { "0.1.2" } else { "0.1.1" };
     Some(IceTbw {
+        updating: false,
         user: "node".into(),
         service: "user".into(),
         active: if stopped { "inactive" } else { "active" }.into(),

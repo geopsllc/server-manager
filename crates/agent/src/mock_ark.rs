@@ -106,6 +106,7 @@ pub fn overview(st: &State) -> ArkOverview {
             error: String::new(),
         }),
         checks: vec![],
+        updating: vec![],
     };
     n.checks = if !relay_on {
         vec![MsCheck { level: "fail".into(), text: "the relay is stopped in pm2".into() }]
@@ -158,6 +159,8 @@ fn tbw(st: &State, t: i64, height: u64) -> Option<C3Tbw> {
     };
     let up = |on: bool, pid: u32| MsProcess { status: if on { "online" } else { "stopped" }.into(), pid: if on { pid } else { 0 }, since: t - 6 * 86_400, restarts: 0, memory: if on { 41_000_000 } else { 0 }, cpu: if on { 0.1 } else { 0.0 }, version: "1.0.1".into() };
     Some(C3Tbw {
+        updating: false,
+        paid_updating: false,
         user: "alice".into(),
         dir: "~/core3-tbw".into(),
         tbw: Some(up(!stopped, 1_204_510)),

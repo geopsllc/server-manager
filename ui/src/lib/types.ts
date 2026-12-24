@@ -927,6 +927,8 @@ export interface IceNode {
   tool?: string;
   /** `root-control update`, checked in the background. */
   updates?: IceUpdates | null;
+  /** Parts whose last values are too old to judge: doctor. */
+  updating: string[];
 }
 
 export interface IceStep {
@@ -975,6 +977,8 @@ export interface IceTbw {
   restarts: number;
   error: string;
   read_at: number;
+  /** The status is too old to judge: a new read is on its way. */
+  updating: boolean;
   status: IceTbwStatus | null;
   version: string;
   latest: string;
@@ -1110,6 +1114,8 @@ export interface MsNode {
   validator_error: string;
   updates: { tool: IceVersion; core: IceVersion; at: number; error: string } | null;
   checks: { level: string; text: string }[];
+  /** Parts whose last values are too old to judge: process, sync, validator, consensus. */
+  updating: string[];
 }
 
 export interface MsValidator {
@@ -1136,6 +1142,8 @@ export interface MsTbw {
   restarts: number;
   error: string;
   read_at: number;
+  /** The status is too old to judge: a new read is on its way. */
+  updating: boolean;
   status: ArkTbwStatus | null;
   version: string;
   latest: string;
@@ -1234,6 +1242,8 @@ export interface ArkNode {
   /** missed = empty slots; first_try = blocks forged in the slot after the one before. */
   consensus: MsConsensus | null;
   checks: MsCheck[];
+  /** Parts whose last values are too old to judge: process, sync, validator, consensus. */
+  updating: string[];
 }
 
 export interface C3Tbw {
@@ -1247,6 +1257,9 @@ export interface C3Tbw {
   paid: C3Paid | null;
   paid_error: string;
   read_at: number;
+  /** The status is too old to judge: a new read is on its way. */
+  updating: boolean;
+  paid_updating: boolean;
   error: string;
 }
 

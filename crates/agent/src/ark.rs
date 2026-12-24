@@ -26,6 +26,9 @@ use crate::mainsail::{conf_get, curl, git_branch, pm2_line, read_tail, unit_runn
 
 const TOOL_DIR: &str = "core-control";
 const TBW_DIRS: [&str; 2] = ["core3-tbw", "core3_tbw"];
+/// How much later than due a read may be before its last value counts as old.
+const GRACE: Duration = Duration::from_secs(30);
+const HEIGHT_EVERY: Duration = Duration::from_secs(4);
 const NET_EVERY: Duration = Duration::from_secs(10);
 const PM2_EVERY: Duration = Duration::from_secs(5);
 const VALIDATOR_EVERY: Duration = Duration::from_secs(20);
@@ -96,6 +99,12 @@ impl State {
             });
         }
         last.and_then(|l| serde_json::from_value(l.1).ok())
+    }
+
+    /// Is the last value too old to judge by (or not there yet)? Reads stop while nobody looks at
+    /// the page, so its first answer holds what was true back then.
+    fn old(&self, key: &str, every: Duration) -> bool {
+        self.cache.lock().unwrap().get(key).is_none_or(|l| l.0.elapsed() > every + GRACE)
     }
 
     fn forget(&self, user: &str) {
@@ -201,8 +210,10 @@ pub async fn overview(st: &'static State) -> ArkOverview {
         let (Some(n), Some(c)) = (o.nodes.iter().find(|n| n.user == t.user), t.config.as_ref()) else { continue };
         let Some(addr) = n.validator.as_ref().map(|v| v.address.clone()).filter(|a| !a.is_empty()) else { continue };
         let api = if n.height.is_some() { format!("http://127.0.0.1:{}/api", n.api_port) } else { public_api(&n.network).to_string() };
+        let key = format!("{}/tbw-paid/{addr}", t.user);
         let (msg, keep) = (c.message.clone(), c.keep.iter().map(|k| k.1.clone()).collect::<Vec<_>>());
-        let r: Option<std::result::Result<C3Paid, String>> = st.bg(format!("{}/tbw-paid/{addr}", t.user), PAID_EVERY, async move { paid(&api, &addr, &msg, &keep).await.map_err(|e| format!("{e:#}")) });
+        let r: Option<std::result::Result<C3Paid, String>> = st.bg(key.clone(), PAID_EVERY, async move { paid(&api, &addr, &msg, &keep).await.map_err(|e| format!("{e:#}")) });
+        t.paid_updating = st.old(&key, PAID_EVERY);
         match r {
             Some(Ok(p)) => t.paid = Some(p),
             Some(Err(e)) => t.paid_error = format!("couldn't read the payouts from the chain: {e}"),
@@ -368,11 +379,14 @@ async fn node(st: &'static State, a: &Account, pm2: Option<HashMap<String, MsPro
             n.pm2 = pm2_alive(a);
             n.relay = list.get(&format!("{name}-relay")).cloned();
             n.forger = list.get(&format!("{name}-forger")).cloned();
+            if n.pm2 && st.old(&k("pm2"), PM2_EVERY) {
+                n.updating.push("process".into());
+            }
         }
     }
     let local = format!("http://127.0.0.1:{api_port}/api");
     let l2 = local.clone();
-    let h: Option<(Option<u64>, Option<bool>, String)> = st.bg(k("height"), Duration::from_secs(4), async move {
+    let h: Option<(Option<u64>, Option<bool>, String)> = st.bg(k("height"), HEIGHT_EVERY, async move {
         match curl(&[&format!("{l2}/node/status")], None).await {
             Ok(v) => (v["data"]["now"].as_u64(), v["data"]["synced"].as_bool(), String::new()),
             Err(e) => (None, None, format!("the relay's API on port {api_port} doesn't answer: {e:#}")),
@@ -390,6 +404,9 @@ async fn node(st: &'static State, a: &Account, pm2: Option<HashMap<String, MsPro
 
     let public = public_api(&n.network);
     n.net_height = st.bg(format!("net/{}", n.network), NET_EVERY, async move { get(&format!("{public}/blockchain")).await.ok().and_then(|v| v["data"]["block"]["height"].as_u64()) }).flatten();
+    if st.old(&k("height"), HEIGHT_EVERY) || st.old(&format!("net/{}", n.network), NET_EVERY) {
+        n.updating.push("sync".into());
+    }
     // The relay's own API when it answers (no limits), else the public one.
     let api: String = if n.height.is_some() { local } else { public.to_string() };
 
@@ -406,12 +423,16 @@ async fn node(st: &'static State, a: &Account, pm2: Option<HashMap<String, MsPro
     n.validator_name = if by_key { String::new() } else { id.clone() };
     if !id.is_empty() && name_ok(&id) {
         let (api2, id2) = (api.clone(), id.clone());
-        let r: Option<(Option<MsValidator>, String)> = st.bg(k(&format!("validator/{id}")), VALIDATOR_EVERY, async move {
+        let vkey = k(&format!("validator/{id}"));
+        let r: Option<(Option<MsValidator>, String)> = st.bg(vkey.clone(), VALIDATOR_EVERY, async move {
             match validator(&api2, &id2).await {
                 Ok(v) => (v, String::new()),
                 Err(e) => (None, format!("{e:#}")),
             }
         });
+        if st.old(&vkey, VALIDATOR_EVERY) {
+            n.updating.push("validator".into());
+        }
         if let Some((v, e)) = r {
             if let Some(v) = &v {
                 n.validator_name = if v.name.is_empty() { v.address.clone() } else { v.name.clone() };
@@ -437,7 +458,10 @@ async fn node(st: &'static State, a: &Account, pm2: Option<HashMap<String, MsPro
         let gkey = format!("{ckey}/config");
         let cfg = st.cache.lock().unwrap().get(&gkey).filter(|v| v.0.elapsed() < CONFIG_EVERY).and_then(|v| serde_json::from_value::<(u32, i64)>(v.1.clone()).ok());
         let api2 = api.clone();
-        let raw: Option<(Option<(u32, i64)>, ConsensusRaw)> = st.bg(ckey, CONSENSUS_EVERY, consensus_raw(api2, top, cfg));
+        let raw: Option<(Option<(u32, i64)>, ConsensusRaw)> = st.bg(ckey.clone(), CONSENSUS_EVERY, consensus_raw(api2, top, cfg));
+        if st.old(&ckey, CONSENSUS_EVERY) {
+            n.updating.push("consensus".into());
+        }
         if let Some((c, raw)) = raw {
             if let Some(c) = c
                 && cfg != Some(c)
@@ -682,12 +706,13 @@ pub fn parse_updates(text: &str) -> MsUpdates {
 fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
     let mut v = vec![];
     let mut add = |level: &str, text: String| v.push(MsCheck { level: level.into(), text });
+    let old = |p: &str| n.updating.iter().any(|x| x == p);
     if !n.tool {
         add("warn", "core-control isn't in ~/core-control".into());
     }
     let online = |p: &Option<MsProcess>| p.as_ref().is_some_and(|p| p.status == "online");
     let active = n.validator.as_ref().is_some_and(|v| v.rank.is_some_and(|r| r <= v.active) && !v.resigned);
-    if !n.checking {
+    if !n.checking && !old("process") {
         match &n.relay {
             _ if !n.pm2 => add("fail", "pm2 isn't running for this account".into()),
             None => add("fail", "the relay isn't in pm2's list".into()),
@@ -702,8 +727,9 @@ fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
             }
         }
     }
-    if online(&n.relay) {
+    if online(&n.relay) && !old("process") {
         match (n.height, n.net_height) {
+            _ if old("sync") => {}
             (None, _) => add("fail", n.height_error.clone()),
             (Some(h), Some(t)) if t > h + 20 => add("warn", format!("{} blocks behind the network", t - h)),
             _ if n.synced == Some(false) => add("warn", "the relay says it isn't synced".into()),
@@ -715,7 +741,8 @@ fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
             add("warn", format!("no inbound peers: port {} (P2P) may not be reachable from the internet", n.p2p_port));
         }
     }
-    if let Some(val) = &n.validator {
+    if old("validator") {
+    } else if let Some(val) = &n.validator {
         if val.rank.is_none() {
             add("warn", format!("{} isn't a registered validator", n.validator_name));
         } else if val.resigned {
@@ -730,7 +757,7 @@ fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
     } else if !n.validator_error.is_empty() {
         add("warn", n.validator_error.clone());
     }
-    if !n.tbw_mismatch.is_empty() {
+    if !n.tbw_mismatch.is_empty() && !old("validator") {
         add("warn", n.tbw_mismatch.clone());
     }
     if n.disk_total > 0 && n.disk_total.saturating_sub(n.disk_free) * 100 / n.disk_total > 90 {
@@ -738,16 +765,20 @@ fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
     }
     if let Some(t) = tbw {
         match &t.tbw {
+            _ if old("process") || n.checking => {}
             Some(p) if p.status == "online" => {}
             Some(p) => add("fail", format!("core3-tbw's tbw is {} in pm2: blocks aren't shared out", p.status)),
             None => add("warn", "core3-tbw's tbw isn't in pm2's list".into()),
         }
         match &t.pay {
+            _ if old("process") || n.checking => {}
             Some(p) if p.status == "online" => {}
             Some(p) => add("warn", format!("core3-tbw's pay is {} in pm2: payouts aren't sent", p.status)),
             None => add("warn", "core3-tbw's pay isn't in pm2's list: payouts aren't sent".into()),
         }
-        if let Some(s) = &t.status
+        if !t.updating
+            && !old("validator")
+            && let Some(s) = &t.status
             && let Some(v) = &n.validator
             && let (Some(last), Some(at)) = (v.last_block, v.last_block_at)
             && s.last_height.is_some_and(|h| (h as u64) < last)
@@ -755,14 +786,18 @@ fn checks(n: &ArkNode, tbw: Option<&C3Tbw>) -> Vec<MsCheck> {
         {
             add("warn", format!("core3-tbw hasn't read the validator's blocks for {} min", (now() - at / 1000) / 60));
         }
-        if t.status.as_ref().is_some_and(|s| s.staged > 0) && !t.pay.as_ref().is_some_and(|p| p.status == "online") {
+        if !t.updating && !old("process") && t.status.as_ref().is_some_and(|s| s.staged > 0) && !t.pay.as_ref().is_some_and(|p| p.status == "online") {
             add("warn", "core3-tbw has payments waiting, but pay isn't running".into());
         }
-        if !t.error.is_empty() {
+        if !t.error.is_empty() && !t.updating {
             add("warn", format!("core3-tbw: {}", t.error));
         }
     }
     v.sort_by_key(|c| if c.level == "fail" { 0 } else { 1 });
+    // Nothing wrong so far, but not all is read again yet: no verdict.
+    if v.is_empty() && (n.updating.iter().any(|p| p != "consensus") || tbw.is_some_and(|t| t.updating)) {
+        return v;
+    }
     if v.is_empty() {
         v.push(MsCheck { level: "ok".into(), text: "Core is online and in sync".into() });
     }
@@ -981,6 +1016,7 @@ fn tbw_all(st: &'static State, pm2: &HashMap<String, Option<HashMap<String, MsPr
             let (s, e) = read_db(&a2, &db).await;
             (now(), s, e)
         });
+        t.updating = st.old(&format!("{}/tbw", a.name), TBW_EVERY);
         if let Some((at, s, e)) = r {
             t.read_at = at;
             t.status = s;
@@ -1361,6 +1397,22 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_values_give_no_verdict() {
+        let mut n = ArkNode { tool: true, pm2: true, relay: Some(MsProcess { status: "online".into(), ..Default::default() }), height: Some(100), net_height: Some(5100), peers_in: 3, validator_error: "no answer".into(), ..Default::default() };
+        assert!(checks(&n, None)[0].text.contains("5000 blocks behind"));
+        n.updating = vec!["sync".into(), "validator".into()];
+        assert!(checks(&n, None).is_empty());
+        // The network's consensus isn't part of the verdict, and a real problem still shows.
+        n.updating = vec!["consensus".into()];
+        n.net_height = n.height;
+        n.validator_error.clear();
+        assert_eq!(checks(&n, None)[0].level, "ok");
+        n.updating = vec!["sync".into()];
+        n.relay.as_mut().unwrap().status = "stopped".into();
+        assert_eq!(checks(&n, None)[0].level, "fail");
+    }
 
     #[test]
     fn update_check() {

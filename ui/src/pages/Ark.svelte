@@ -29,10 +29,15 @@
   let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => j.user === jobFor!.user) : undefined);
   let logsFor = $state<{ user: string; selected: string[] } | null>(null);
 
+  /** When the last answer came. After a pause (a hidden tab, no connection) what's shown is old. */
+  let gotS = $state(0);
+  let old = $derived(nowS - gotS > 15);
+
   const load = () =>
     api<ArkOverview>('/ark')
       .then((o) => {
         ov = o;
+        gotS = nowS = Math.floor(Date.now() / 1000);
         err = '';
       })
       .catch((e) => (err = e instanceof ApiError ? e.message : String(e)));
@@ -51,7 +56,15 @@
       );
     };
     tick();
-    return () => clearTimeout(t);
+    const wake = () => {
+      nowS = Math.floor(Date.now() / 1000);
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener('visibilitychange', wake);
+    };
   });
 
   function flash(cls: string, text: string) {
@@ -121,9 +134,11 @@
     const a = nowS - Math.floor(at / 1000);
     return a < 90 ? `${a}s ago` : `${duration(a)} ago`;
   }
+  /** Is this part of the node still waiting for new values? */
+  const upd = (n: ArkNode, part: string) => old || n.updating.includes(part);
   function health(n: ArkNode): { cls: string; text: string } {
     const worst = n.checks.find((c) => c.level === 'fail') ?? n.checks.find((c) => c.level === 'warn');
-    if (!n.checks.length) return { cls: '', text: 'Checking…' };
+    if (old || !n.checks.length) return { cls: 'accent', text: 'Updating…' };
     if (!worst) return { cls: 'ok', text: 'Healthy' };
     return { cls: worst.level === 'fail' ? 'bad' : 'warn', text: worst.text.length > 48 ? `${worst.text.slice(0, 46)}…` : worst.text };
   }
@@ -171,12 +186,12 @@
       <section class="node">
         <div class="node-head">
           <h2><Icon name="ark" size={17} /> {n.user} <span class="faint">· {n.network}</span></h2>
-          {#if n.checking}<span class="pill">checking…</span>{:else}<span class="pill {h.cls}" title={problems(n).map((c) => c.text).join('\n')}>{h.text}</span>{/if}
+          {#if n.checking}<span class="pill accent">Updating…</span>{:else}<span class="pill {h.cls}" title={old ? '' : problems(n).map((c) => c.text).join('\n')}>{h.text}</span>{/if}
           {#if !n.tool}<span class="pill warn">core-control not in ~/core-control</span>{/if}
           {#if jobOf(n.user)}{@render jobBtn(jobOf(n.user)!)}{/if}
         </div>
         {#if n.checking}
-          <p class="muted">Loading…</p>
+          <p class="muted">Reading the node…</p>
         {:else}
 
         {#if n.updates && (n.updates.tool.state === 'update' || n.updates.core.state === 'update')}
@@ -193,8 +208,8 @@
         {/if}
 
         <div class="grid">
-          <Card title="Node" icon="server" span={3}>
-            <div class="big"><span class="pill {procCls(r)}">relay {r ? r.status : n.pm2 ? 'not in pm2' : 'pm2 not running'}</span> <span class="pill {f ? procCls(f) : n.secret ? 'bad' : ''}">forger {f ? f.status : 'not running'}</span></div>
+          <Card title="Node" icon="server" span={3} updating={upd(n, 'process')}>
+            <div class="big">{#if upd(n, 'process')}<span class="pill">updating…</span>{:else}<span class="pill {procCls(r)}">relay {r ? r.status : n.pm2 ? 'not in pm2' : 'pm2 not running'}</span> <span class="pill {f ? procCls(f) : n.secret ? 'bad' : ''}">forger {f ? f.status : 'not running'}</span>{/if}</div>
             <dl>
               <dt>Core</dt><dd>{n.core_version || r?.version || '—'}</dd>
               {#if online(r)}<dt>Up</dt><dd>{since(r!.since)}{online(f) && Math.abs((f!.since ?? 0) - r!.since) > 120 ? ` · forger ${since(f!.since)}` : ''}</dd>{/if}
@@ -203,20 +218,20 @@
               <dt>Open port</dt><dd title="Must be reachable from the internet for inbound peers; the API ({n.api_port}) can stay local">{n.p2p_port}/tcp P2P</dd>
             </dl>
           </Card>
-          <Card title="Sync" icon="refresh" span={3}>
+          <Card title="Sync" icon="refresh" span={3} updating={upd(n, 'sync')}>
             {#if n.height != null}
               <div class="big num">{num(n.height)}</div>
               <dl>
                 <dt>Network</dt><dd>{n.net_height != null ? num(n.net_height) : '—'}</dd>
-                <dt>Behind</dt><dd class:warn-text={b != null && b > 20}>{b != null ? `${b} block${b === 1 ? '' : 's'}` : '—'}</dd>
-                <dt>State</dt><dd><span class="pill {b == null ? '' : b > 20 || n.synced === false ? 'warn' : 'ok'}">{b == null ? 'unknown' : b > 20 || n.synced === false ? 'syncing' : 'in sync'}</span></dd>
+                <dt>Behind</dt><dd class:warn-text={b != null && b > 20}>{upd(n, 'sync') ? '…' : b != null ? `${b} block${b === 1 ? '' : 's'}` : '—'}</dd>
+                <dt>State</dt><dd><span class="pill {upd(n, 'sync') || b == null ? '' : b > 20 || n.synced === false ? 'warn' : 'ok'}">{upd(n, 'sync') ? 'updating…' : b == null ? 'unknown' : b > 20 || n.synced === false ? 'syncing' : 'in sync'}</span></dd>
               </dl>
             {:else}
-              <p class="bad-text small">{n.height_error || 'Reading the height…'}</p>
+              <p class="small {n.height_error && !upd(n, 'sync') ? 'bad-text' : 'muted'}">{(!upd(n, 'sync') && n.height_error) || 'Reading the height…'}</p>
               {#if n.net_height != null}<dl><dt>Network</dt><dd>{num(n.net_height)}</dd></dl>{/if}
             {/if}
           </Card>
-          <Card title="Consensus" icon="shield" span={3}>
+          <Card title="Consensus" icon="shield" span={3} updating={upd(n, 'consensus')}>
             {@const c = n.consensus}
             {#if c && c.blocks}
               <div class="big num">{num(c.round)} <span class="unit">round · block {c.round_block}{c.round_size ? ` of ${c.round_size}` : ''}</span></div>
@@ -227,10 +242,10 @@
                 {#if c.in_round != null}<dt>In round</dt><dd class:warn-text={!c.in_round && !!n.validator?.rank && n.validator.rank <= n.validator.active} title="Whether the validator is among this round's {c.round_size || n.validator?.active}, and the blocks it forged of the last {c.blocks}">{c.in_round ? `yes · ${c.produced} of ${c.blocks} blocks` : 'no'}</dd>{/if}
               </dl>
             {:else}
-              <p class="muted small">{c?.error ? `Couldn't read the network: ${c.error}` : 'Reading the network…'}</p>
+              <p class="muted small">{c?.error && !upd(n, 'consensus') ? `Couldn't read the network: ${c.error}` : 'Reading the network…'}</p>
             {/if}
           </Card>
-          <Card title="Resources" icon="cpu" span={3}>
+          <Card title="Resources" icon="cpu" span={3} updating={upd(n, 'process')}>
             {@const cpu = (r?.cpu ?? 0) + (f?.cpu ?? 0)}
             <div class="big num">{cpu.toFixed(1)}% <span class="unit">CPU</span></div>
             <dl>
@@ -242,7 +257,7 @@
             <div class="bar"><div style:width="{diskPct(n)}%" class:warn={diskPct(n) > 85}></div></div>
           </Card>
 
-          <Card title="Validator" icon="star" span={6}>
+          <Card title="Validator" icon="star" span={6} updating={upd(n, 'validator') && !!(n.validator || n.validator_name)}>
             {#snippet extra()}
               {#if n.validator_source === 'node'}<span class="faint small" title="The public key of this node's forging passphrase: {n.node_key}">this node's key</span>{:else if n.validator_source === 'core3-tbw'}<span class="faint small" title="This node has no forging passphrase, so core3-tbw's validator is shown">from core3-tbw</span>{:else if admin}<button class="ghost sm" onclick={() => (dlg = { kind: 'validator', user: n.user, node: n })}>{n.validator_name ? 'Change…' : 'Choose…'}</button>{/if}
             {/snippet}
@@ -260,20 +275,20 @@
               <dl class="two">
                 <dt>Votes</dt><dd>{coin(v.votes, 0)} ARK · {num(v.voters)} voter{v.voters === 1 ? '' : 's'}</dd>
                 <dt>Forged</dt><dd>{num(v.produced)} block{v.produced === 1 ? '' : 's'} · {coin(v.forged, 0)} ARK</dd>
-                <dt>Last block</dt><dd>{v.last_block != null ? `${num(v.last_block)} · ${lastBlock(n)}` : '—'}</dd>
+                <dt>Last block</dt><dd>{upd(n, 'validator') ? '…' : v.last_block != null ? `${num(v.last_block)} · ${lastBlock(n)}` : '—'}</dd>
                 <dt>Balance</dt><dd>{coin(v.balance)} ARK</dd>
                 <dt>Address</dt><dd class="mono small">{v.address}</dd>
                 <dt>Public key</dt><dd class="mono small" title={v.public_key}>{v.public_key.length > 44 ? `${v.public_key.slice(0, 20)}…${v.public_key.slice(-20)}` : v.public_key}</dd>
               </dl>
             {:else if n.validator_name}
-              <p class="muted small">{n.validator_error ? `Couldn't read ${n.validator_name}: ${n.validator_error}` : `Reading ${n.validator_name}…`}</p>
+              <p class="muted small">{n.validator_error && !upd(n, 'validator') ? `Couldn't read ${n.validator_name}: ${n.validator_error}` : `Reading ${n.validator_name}…`}</p>
             {:else}
               <p class="muted small">{n.validator_error || "No forging passphrase is set on this node, so it doesn't forge. core3-tbw's validator shows here when it's installed; otherwise choose one to watch."}</p>
             {/if}
           </Card>
 
           {#if t}
-            <C3TbwCards part="main" tbw={t} now={nowS} {admin} busy={busy(n.user)} run={(a) => tbwJob(n.user, a)} onlogs={() => (logsFor = { user: n.user, selected: ['tbw', 'pay'] })} />
+            <C3TbwCards part="main" old={upd(n, 'process')} tbw={t} now={nowS} {admin} busy={busy(n.user)} run={(a) => tbwJob(n.user, a)} onlogs={() => (logsFor = { user: n.user, selected: ['tbw', 'pay'] })} />
           {:else}
             <Card title="Reward sharing" icon="users" span={6}>
               <p class="muted small">core3-tbw isn't in <span class="mono">~/core3-tbw</span> for {n.user}. When it is, its two pm2 scripts (tbw and pay), its share and the voters' balances in its database show here.</p>
@@ -281,12 +296,12 @@
           {/if}
 
           {#if t?.status}
-            <div class="trio"><C3TbwCards part="details" tbw={t} now={nowS} /></div>
+            <div class="trio"><C3TbwCards part="details" {old} tbw={t} now={nowS} /></div>
           {/if}
 
           <Card title="Health" icon="activity" span={12}>
-            {@const probs = problems(n)}
-            <div class="vhead"><span class="pill {h.cls}">{probs.length ? `${probs.length} issue${probs.length === 1 ? '' : 's'}` : n.checks.length ? 'No issues' : 'Checking…'}</span>{#if !probs.length && n.checks[0]}<span class="muted small">{n.checks[0].text}</span>{/if}</div>
+            {@const probs = old ? [] : problems(n)}
+            <div class="vhead"><span class="pill {h.cls}">{probs.length ? `${probs.length} issue${probs.length === 1 ? '' : 's'}` : n.checks.length && !old ? 'No issues' : 'Updating…'}</span>{#if !old && !probs.length && n.checks[0]}<span class="muted small">{n.checks[0].text}</span>{/if}</div>
             {#if probs.length}
               <div class="log small">
                 {#each probs.slice(0, 5) as c}<div class:bad-text={c.level === 'fail'} class:warn-text={c.level === 'warn'}>{c.level === 'fail' ? 'FAIL' : 'WARN'}  {c.text}</div>{/each}

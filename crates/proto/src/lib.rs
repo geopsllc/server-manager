@@ -2016,6 +2016,9 @@ pub struct IceTbw {
     pub error: String,
     /// Unix seconds when the status was read.
     pub read_at: i64,
+    /// The status is too old to judge: a new read is on its way.
+    #[serde(default)]
+    pub updating: bool,
     pub status: Option<IceTbwStatus>,
     /// `root-tbw --version` ("" = not read yet).
     #[serde(default)]
@@ -2287,6 +2290,9 @@ pub struct IceNode {
     /// `root-control update`: installed and available versions, checked in the background.
     #[serde(default)]
     pub updates: Option<IceUpdates>,
+    /// Parts whose last values are too old to judge (a new read is on its way): doctor.
+    #[serde(default)]
+    pub updating: Vec<String>,
 }
 
 /// What `root-control update` reported for one node.
@@ -2389,8 +2395,11 @@ pub struct MsNode {
     /// The network's consensus over its last blocks (public API); None = not read yet.
     #[serde(default)]
     pub consensus: Option<MsConsensus>,
-    /// Health checks, worst first; empty = not read yet.
+    /// Health checks, worst first; empty = nothing wrong so far, but still reading.
     pub checks: Vec<MsCheck>,
+    /// Parts whose last values are too old to judge (a new read is on its way): process, sync, validator, consensus.
+    #[serde(default)]
+    pub updating: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2455,6 +2464,9 @@ pub struct MsTbw {
     pub restarts: u32,
     pub error: String,
     pub read_at: i64,
+    /// The status is too old to judge: a new read is on its way.
+    #[serde(default)]
+    pub updating: bool,
     pub status: Option<ArkTbwStatus>,
     pub version: String,
     pub latest: String,
@@ -2697,6 +2709,9 @@ pub struct ArkNode {
     /// `missed` counts empty slots, `first_try` blocks forged in the slot right after the last.
     pub consensus: Option<MsConsensus>,
     pub checks: Vec<MsCheck>,
+    /// Parts whose last values are too old to judge (a new read is on its way): process, sync, validator, consensus.
+    #[serde(default)]
+    pub updating: Vec<String>,
 }
 
 /// core3-tbw under one account: ~/core3-tbw, its pm2 processes `tbw` and `pay`.
@@ -2713,6 +2728,12 @@ pub struct C3Tbw {
     pub paid: Option<C3Paid>,
     pub paid_error: String,
     pub read_at: i64,
+    /// The status is too old to judge: a new read is on its way.
+    #[serde(default)]
+    pub updating: bool,
+    /// The same for `paid`.
+    #[serde(default)]
+    pub paid_updating: bool,
     pub error: String,
 }
 

@@ -128,6 +128,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
         validator_error: String::new(),
         updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: v(core, "0.0.1-rc.10"), at: t - 600, error: String::new() }),
         checks: vec![],
+        updating: vec![],
     };
     n.checks = if stopped {
         vec![MsCheck { level: "fail".into(), text: "Mainsail is stopped in pm2".into() }]
@@ -177,6 +178,7 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
         .map(|id| proto::ArkTbwPayout { id, at: ms - 3_900_000 - (3 - id) * 38_000_000, height: height as i64 - 420 - (3 - id) * 4300, mode: if cfg.enabled && id == 3 { "live".into() } else { "shadow".into() }, status: "done".into(), reason: "block count".into(), voters: 2, total: "19999531630000000000".into(), to_voters: "9999999900000000000".into(), own: Some("2400000000000000000".into()), fees: "0".into(), sweep: Some(if cfg.enabled && cfg.sweep && id == 3 { "1250000000000000000".into() } else { "0".into() }) })
         .collect();
     Some(MsTbw {
+        updating: false,
         user: "alice".into(),
         service: "system".into(),
         active: if stopped { "inactive".into() } else { "active".into() },

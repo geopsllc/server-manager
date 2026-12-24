@@ -33,10 +33,15 @@
   let jobFor = $state<{ user: string; network: string; pending: boolean } | null>(null);
   let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => key(j) === key(jobFor!)) : undefined);
 
+  /** When the last answer came. After a pause (a hidden tab, no connection) what's shown is old. */
+  let gotS = $state(0);
+  let old = $derived(nowS - gotS > 15);
+
   const load = () =>
     api<IceOverview>('/iceroot')
       .then((o) => {
         ov = o;
+        gotS = nowS = Math.floor(Date.now() / 1000);
         err = '';
       })
       .catch((e) => (err = e instanceof ApiError ? e.message : String(e)));
@@ -55,7 +60,15 @@
       );
     };
     tick();
-    return () => clearTimeout(t);
+    const wake = () => {
+      nowS = Math.floor(Date.now() / 1000);
+      if (document.visibilityState === 'visible') load();
+    };
+    document.addEventListener('visibilitychange', wake);
+    return () => {
+      clearTimeout(t);
+      document.removeEventListener('visibilitychange', wake);
+    };
   });
 
   function flash(cls: string, text: string) {
@@ -157,6 +170,8 @@
   const shortKey = (k: string) => (k.length > 20 ? `${k.slice(0, 10)}…${k.slice(-8)}` : k);
 
   function health(n: IceNode): { cls: string; text: string } {
+    const updating = { cls: 'accent', text: 'Updating…' };
+    if (old) return updating;
     const r = unitOf(n, 'relay');
     if (relayRole(n)) {
       if (r?.active === 'failed') return { cls: 'bad', text: 'Relay failed' };
@@ -168,11 +183,13 @@
     }
     const f = forgerUnit(n);
     if (forgerRole(n) && f && f.active !== 'active') return { cls: 'bad', text: 'Forger stopped' };
-    if (n.doctor && n.doctor.code >= 2) return { cls: 'bad', text: 'Doctor reports failures' };
+    const docOld = n.updating.includes('doctor');
+    if (n.doctor && !docOld && n.doctor.code >= 2) return { cls: 'bad', text: 'Doctor reports failures' };
     if (n.validator?.jailed) return { cls: 'bad', text: 'Validator jailed' };
     const tb = tbwOf(n);
     if (tb.some((t) => t.service && t.active !== 'active')) return { cls: 'bad', text: 'root-tbw stopped' };
-    if (tb.some((t) => (t.status?.short_or_late ?? 0) > 0)) return { cls: 'warn', text: 'root-tbw: interval short or late' };
+    if (tb.some((t) => !t.updating && (t.status?.short_or_late ?? 0) > 0)) return { cls: 'warn', text: 'root-tbw: interval short or late' };
+    if (docOld || tb.some((t) => t.updating)) return updating;
     if (n.doctor?.code === 1) return { cls: 'warn', text: 'Doctor reports warnings' };
     return { cls: 'ok', text: 'Healthy' };
   }
@@ -271,7 +288,7 @@
 
         <div class="grid">
           {#if relayRole(n)}
-            <Card title="Relay" icon="server" span={3}>
+            <Card title="Relay" icon="server" span={3} updating={old}>
               <div class="big"><span class="pill {unitCls(ru?.active)}">{ru ? ru.active : 'no service'}</span></div>
               <dl>
                 {#if ru?.active === 'active'}<dt>Up</dt><dd>{since(ru.since)}</dd>{:else if ru?.since}<dt>Since</dt><dd>{since(ru.since)} ago</dd>{/if}
@@ -285,20 +302,20 @@
               </dl>
               {#if n.firewall === 'closed'}<p class="small warn-text fwhint">Open it: <code>sudo ufw allow {n.p2p_port}/tcp</code></p>{/if}
             </Card>
-            <Card title="Sync" icon="refresh" span={3}>
+            <Card title="Sync" icon="refresh" span={3} updating={old}>
               {#if n.chain}
                 <div class="big num">{num(n.chain.height)}</div>
                 <dl>
                   <dt>State</dt><dd><span class="pill {n.chain.synced ? 'ok' : 'warn'}">{n.chain.synced ? 'synced' : n.chain.stage.replace('_', ' ') || 'syncing'}</span></dd>
                   {#if !n.chain.synced && n.chain.target}<dt>Target</dt><dd>{num(n.chain.target)}</dd>{/if}
-                  <dt>Last block</dt><dd class="{blockAgeCls(n)}-text">{blockAge(n)}</dd>
+                  <dt>Last block</dt><dd class="{blockAgeCls(n)}-text">{old ? '…' : blockAge(n)}</dd>
                   <dt>Chain</dt><dd>{#if n.chain.genesis_ok}<span class="ok-text">{n.chain.chain_id} ✓</span>{:else}<span class="bad-text">wrong genesis / id {n.chain.chain_id}</span>{/if}</dd>
                 </dl>
               {:else}
                 <p class="bad-text small">{n.chain_error || 'No answer from the node API.'}</p>
               {/if}
             </Card>
-            <Card title="Finality" icon="shield" span={3}>
+            <Card title="Finality" icon="shield" span={3} updating={old}>
               {#if n.chain}
                 <div class="big num">{num(n.chain.finalized)}</div>
                 <dl>
@@ -323,7 +340,7 @@
             <div class="bar"><div style:width="{diskPct(n)}%" class:warn={diskPct(n) > 85}></div></div>
           </Card>
 
-          <Card title="Validator" icon="star" span={6}>
+          <Card title="Validator" icon="star" span={6} updating={old}>
             {#if n.validator}
               {@const v = n.validator}
               <div class="vhead">
@@ -357,7 +374,7 @@
           </Card>
 
           {#each tbwOf(n) as t (t.user)}
-            <IceTbwCards part="main" tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
+            <IceTbwCards part="main" {old} tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, n.network, ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: n.network, settings: t.config })} />
           {:else}
             {#if admin && !(ov?.tbw ?? []).some((t) => t.user === n.user)}
               <Card title="Reward sharing" icon="users" span={6}>
@@ -368,10 +385,10 @@
           {/each}
 
           {#each tbwOf(n).filter((t) => t.status) as t (t.user)}
-            <div class="trio"><IceTbwCards part="details" tbw={t} now={nowS} /></div>
+            <div class="trio"><IceTbwCards part="details" {old} tbw={t} now={nowS} /></div>
           {/each}
 
-          <Card title="Doctor" icon="activity" span={12}>
+          <Card title="Doctor" icon="activity" span={12} updating={old || (!!n.doctor && n.updating.includes('doctor'))}>
             {#snippet extra()}<button class="ghost sm" disabled={busy(n)} onclick={() => quick(n, ['doctor'])}>Run now</button>{/snippet}
             {#if n.doctor}
               {@const probs = n.doctor.lines.filter((l) => l.trim())}
@@ -471,7 +488,7 @@
     {#each looseTbw as t (t.user)}
       <section class="node">
         <div class="node-head"><h2><Icon name="users" size={17} /> {t.user} <span class="faint">· reward sharing</span></h2></div>
-        <div class="grid"><IceTbwCards tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, tbwNet(t), ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: tbwNet(t), settings: t.config })} /></div>
+        <div class="grid"><IceTbwCards {old} tbw={t} now={nowS} {admin} busy={tbwBusy(t)} run={(a) => runJob(t.user, tbwNet(t), ['tbw', a])} ondialog={(kind) => (tbwDlg = { kind, user: t.user, network: tbwNet(t), settings: t.config })} /></div>
       </section>
     {/each}
   {/if}

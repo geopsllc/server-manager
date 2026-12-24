@@ -13,11 +13,14 @@
     run,
     ondialog,
     part = 'all',
+    old = false,
   }: {
     tbw: MsTbw;
     /** The status card ('main'), the blocks/periods/payouts cards ('details'), or both. */
     part?: 'all' | 'main' | 'details';
     now: number;
+    /** What the page shows is old: new values are on their way. */
+    old?: boolean;
     admin?: boolean;
     /** A job runs for this account: the buttons wait. */
     busy?: boolean;
@@ -29,6 +32,8 @@
   const verTitle = $derived(tbw.update_error ? `Couldn't check for updates: ${tbw.update_error}` : tbw.update_at ? `Checked ${ago(tbw.update_at * 1000)}` : 'Checking for updates…');
   const svcBtns = $derived(tbw.active === 'active' ? ['restart', 'stop'] : ['start']);
   let s = $derived(tbw.status);
+  /** A first read has its own line; this is for old values. */
+  const updating = $derived(old || (tbw.updating && (!!s || !!tbw.error)));
   const sym = $derived(s?.symbol || 'TARK');
   const dec = $derived(s?.decimals || 18);
   const nowMs = $derived(now * 1000);
@@ -53,7 +58,6 @@
     if (E === 0n) return '—';
     return `${(Number((BigInt(p || '0') * 10000n) / E) / 100).toFixed(2).replace(/\.00$/, '')}%`;
   }
-  const swept = $derived(sumOf((s?.payouts ?? []).filter((p) => p.mode !== 'shadow' && p.status === 'done').map((p) => p.sweep ?? '0')));
   const indexedAge = $derived(s?.indexed.at ? Math.max(0, nowMs - s.indexed.at) / 1000 : null);
   function next(): string {
     const n = s?.next_payout;
@@ -73,7 +77,7 @@
 {/snippet}
 
 {#if part !== 'details'}
-<Card title="Reward sharing" icon="users" span={6}>
+<Card title="Reward sharing" icon="users" span={6} {updating}>
   {#snippet extra()}
     <span class="faint small">{tbw.user}</span>
     {#if tbw.update && admin && run}<button class="pill warn upd" disabled={busy} title="Update ark-tbw{tbw.service === 'system' ? ' (the system binary, then a restart)' : ''} · {verTitle}" onclick={() => run('upgrade')}>Update {version} → {tbw.latest}</button>
@@ -83,12 +87,12 @@
   <div class="vhead">
     {#if tbw.service}<span class="pill {unitCls(tbw.active)}" title="{tbw.service} service">{tbw.active || 'unknown'}</span>{:else}<span class="pill warn">no service</span>{/if}
     {#if s}<span class="pill {s.live ? 'ok' : 'accent'}">{s.live ? 'live payouts' : 'shadow: nothing is sent'}</span>{/if}
-    {#if s && s.blocked > 0}<span class="pill bad" title="ark-tbw payees">{s.blocked} can't be paid</span>{/if}
+    {#if s && !updating && s.blocked > 0}<span class="pill bad" title="ark-tbw payees">{s.blocked} can't be paid</span>{/if}
     {#if tbw.active === 'active' && tbw.since}<span class="faint small">up {duration(Math.max(0, now - tbw.since))}</span>{/if}
-    {#if s && s.indexed.height != null}<span class="small {indexedAge != null && indexedAge > 600 ? 'warn-text' : 'faint'}" title="ark-tbw has read the chain to block {s.indexed.height.toLocaleString()}">· synced {indexedAge != null ? (indexedAge < 90 ? `${Math.round(indexedAge)}s` : duration(Math.round(indexedAge))) + ' ago' : ''}</span>{/if}
+    {#if s && !updating && s.indexed.height != null}<span class="small {indexedAge != null && indexedAge > 600 ? 'warn-text' : 'faint'}" title="ark-tbw has read the chain to block {s.indexed.height.toLocaleString()}">· synced {indexedAge != null ? (indexedAge < 90 ? `${Math.round(indexedAge)}s` : duration(Math.round(indexedAge))) + ' ago' : ''}</span>{/if}
     {#if tbw.restarts > 0}<span class="warn-text small">{tbw.restarts} restart{tbw.restarts === 1 ? '' : 's'}</span>{/if}
   </div>
-  {#if tbw.error}<p class="bad-text small">{tbw.error}</p>{/if}
+  {#if tbw.error && !updating}<p class="bad-text small">{tbw.error}</p>{/if}
   {#if s}
     <dl>
       {#if s.terms}
@@ -120,7 +124,7 @@
 {/if}
 
 {#if s && part !== 'main'}
-  <Card title="Forged blocks" icon="activity" span={4}>
+  <Card title="Forged blocks" icon="activity" span={4} {updating}>
     <div class="big num">{s.blocks.count.toLocaleString()} <span class="unit">blocks processed</span></div>
     <dl>
       {#if s.blocks.since_height != null}<dt>Since</dt><dd>height {s.blocks.since_height.toLocaleString()}</dd>{/if}
@@ -140,7 +144,7 @@
     {/if}
   </Card>
 
-  <Card title="Payout periods" icon="refresh" span={4}>
+  <Card title="Payout periods" icon="refresh" span={4} {updating}>
     {@const open = s.periods.find((p) => p.status === 'open')}
     {@const closed = s.periods.filter((p) => p.status !== 'open').slice(0, 5)}
     <div class="big num">{open ? coin(open.expected) : '0'} <span class="unit">{sym} owed so far</span></div>
@@ -168,12 +172,11 @@
     {/if}
   </Card>
 
-  <Card title="Payouts" icon="upload" span={4}>
+  <Card title="Payouts" icon="upload" span={4} {updating}>
     <div class="big num">{coin(s.paid.total)} <span class="unit">{sym} paid</span></div>
     <dl>
       <dt>Live payouts</dt><dd>{s.paid.count} done{s.paid.pending ? ` · ${s.paid.pending} pending` : ''}{#if s.paid.failed}<span class="bad-text"> · {s.paid.failed} failed</span>{/if}</dd>
       <dt>Fees</dt><dd>{coin(s.paid.fees, 4)} {sym}</dd>
-      {#if swept !== '0'}<dt>Swept</dt><dd title="Swept from the validator wallet by the payouts below, part of their keep payments and of the total paid">{coin(swept, 4)} {sym}</dd>{/if}
     </dl>
     {#if s.payouts.length}
       <div class="tw"><table class="mini">
@@ -211,10 +214,10 @@
   .bad-text { color: var(--bad); }
   .mini { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; font-variant-numeric: tabular-nums; }
   .mini th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .mini td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; height: 26px; box-sizing: border-box; }
+  .mini td { padding: 0 6px; border-bottom: 1px solid var(--border); white-space: nowrap; height: 30px; box-sizing: border-box; }
   .mini tr:last-child td { border-bottom-color: transparent; }
   .mini .r { text-align: right; }
-  .k { font-size: 11px; padding: 1px 7px; }
+  .k { font-size: 11px; padding: 1px 7px; vertical-align: middle; }
   .tw { overflow-x: auto; }
   .btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; margin-top: 12px; }
   .btns > button { width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

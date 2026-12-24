@@ -7,6 +7,7 @@
     icon,
     href,
     span = 4,
+    updating = false,
     children,
     extra,
   }: {
@@ -16,6 +17,8 @@
     href?: string;
     /** Columns out of 12. */
     span?: number;
+    /** The values are old and new ones on their way: says so, and shows no alarm colors. */
+    updating?: boolean;
     children: Snippet;
     extra?: Snippet;
   } = $props();
@@ -35,9 +38,9 @@
         <h2>{title}</h2>
       </div>
     {/if}
-    {#if extra}<div class="extra">{@render extra()}</div>{/if}
+    {#if extra || updating}<div class="extra">{#if updating}<span class="upd">updating…</span>{/if}{@render extra?.()}</div>{/if}
   </header>
-  <div class="body">{@render children()}</div>
+  <div class="body" class:updating>{@render children()}</div>
 </section>
 
 <style>
@@ -60,6 +63,9 @@
   a.title:hover h2 { color: var(--accent); }
   .extra { display: flex; align-items: center; gap: 10px; }
   .body { flex: 1; min-height: 0; }
+  .upd { font-size: 12px; color: var(--accent); white-space: nowrap; }
+  .body.updating :global(:is(.warn-text, .bad-text)) { color: var(--muted); }
+  .body.updating :global(:is(.pill.warn, .pill.bad)) { background: var(--surface-2); color: var(--muted); }
   @media (max-width: 1280px) { .card { grid-column: span max(6, var(--span)); } }
   @media (max-width: 820px) { .card { grid-column: span 12; } }
 </style>

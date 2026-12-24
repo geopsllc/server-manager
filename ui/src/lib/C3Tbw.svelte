@@ -14,10 +14,13 @@
     run,
     onlogs,
     part = 'all',
+    old = false,
   }: {
     tbw: C3Tbw;
     part?: 'all' | 'main' | 'details';
     now: number;
+    /** What the page shows is old: new values are on their way. */
+    old?: boolean;
     admin?: boolean;
     busy?: boolean;
     /** Run `tbw ACTION` (start, stop, restart) as a job. */
@@ -25,6 +28,8 @@
     onlogs?: () => void;
   } = $props();
   let s = $derived(tbw.status);
+  /** A first read has its own line; this is for old values. */
+  const updating = $derived(old || (tbw.updating && (!!s || !!tbw.error)));
   let c = $derived(tbw.config);
   const nowMs = $derived(now * 1000);
   const share = $derived(c ? Number(c.voter_share) || 0 : 0);
@@ -60,18 +65,18 @@
 </script>
 
 {#if part !== 'details'}
-  <Card title="Reward sharing" icon="users" span={6}>
+  <Card title="Reward sharing" icon="users" span={6} {updating}>
     {#snippet extra()}
       <span class="faint small">{tbw.user} · {tbw.dir}</span>
     {/snippet}
     <div class="vhead">
-      <span class="pill {procCls(tbw.tbw)}" title="tbw.py: reads the validator's blocks and shares them out">tbw {tbw.tbw?.status ?? 'not in pm2'}</span>
-      <span class="pill {procCls(tbw.pay)}" title="pay.py: sends the staged payments">pay {tbw.pay?.status ?? 'not in pm2'}</span>
+      <span class="pill {old ? '' : procCls(tbw.tbw)}" title="tbw.py: reads the validator's blocks and shares them out">tbw {old ? 'updating…' : (tbw.tbw?.status ?? 'not in pm2')}</span>
+      <span class="pill {old ? '' : procCls(tbw.pay)}" title="pay.py: sends the staged payments">pay {old ? 'updating…' : (tbw.pay?.status ?? 'not in pm2')}</span>
       {#if tbw.tbw?.status === 'online' && tbw.tbw.since}<span class="faint small">up {duration(Math.max(0, now - tbw.tbw.since))}</span>{/if}
-      {#if s && s.last_height != null}<span class="small {lastAge != null && lastAge > 2700 ? 'warn-text' : 'faint'}" title="core3-tbw's newest block of the validator: {s.last_height.toLocaleString()}; it reads new ones every 20 minutes">· newest block {lastAge != null ? (lastAge < 90 ? `${Math.round(lastAge)}s` : duration(Math.round(lastAge))) + ' ago' : ''}</span>{/if}
+      {#if s && !updating && s.last_height != null}<span class="small {lastAge != null && lastAge > 2700 ? 'warn-text' : 'faint'}" title="core3-tbw's newest block of the validator: {s.last_height.toLocaleString()}; it reads new ones every 20 minutes">· newest block {lastAge != null ? (lastAge < 90 ? `${Math.round(lastAge)}s` : duration(Math.round(lastAge))) + ' ago' : ''}</span>{/if}
       {#if (tbw.tbw?.restarts ?? 0) + (tbw.pay?.restarts ?? 0) > 0}<span class="warn-text small">{(tbw.tbw?.restarts ?? 0) + (tbw.pay?.restarts ?? 0)} restarts</span>{/if}
     </div>
-    {#if tbw.error}<p class="bad-text small">{tbw.error}</p>{/if}
+    {#if tbw.error && !updating}<p class="bad-text small">{tbw.error}</p>{/if}
     <dl>
       {#if c}
         <dt>Share</dt><dd>{c.voter_share}% to voters · keep {100 - share}% + fees{options.length ? ` · ${options.join(' · ')}` : ''}</dd>
@@ -104,7 +109,7 @@
 {/if}
 
 {#if s && part !== 'main'}
-  <Card title="Forged blocks" icon="activity" span={4}>
+  <Card title="Forged blocks" icon="activity" span={4} {updating}>
     <div class="big num">{s.processed.toLocaleString()} <span class="unit">blocks processed</span></div>
     <dl>
       {#if s.since_height != null}<dt>Since</dt><dd>height {s.since_height.toLocaleString()}{s.stored > s.processed ? ` · ${s.stored - s.processed} waiting` : ''}</dd>{/if}
@@ -125,7 +130,7 @@
     {/if}
   </Card>
 
-  <Card title="Voters" icon="users" span={4}>
+  <Card title="Voters" icon="users" span={4} updating={old || (tbw.paid_updating && !!paid)}>
     {#if paid}
       <div class="big num">{paid.voters_last.toLocaleString()} <span class="unit">voters paid in the last payout</span></div>
     {:else}
@@ -151,7 +156,7 @@
     {/if}
   </Card>
 
-  <Card title="Payouts" icon="upload" span={4}>
+  <Card title="Payouts" icon="upload" span={4} updating={old || (tbw.paid_updating && !!paid)}>
     {#if paid}
       <div class="big num">{coin(paid.to_voters)} <span class="unit">ARK to voters in {paid.days} days</span></div>
       <dl>
@@ -192,7 +197,7 @@
   .bad-text { color: var(--bad); }
   .mini { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; font-variant-numeric: tabular-nums; }
   .mini th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  .mini td { padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; height: 26px; box-sizing: border-box; }
+  .mini td { padding: 0 6px; border-bottom: 1px solid var(--border); white-space: nowrap; height: 30px; box-sizing: border-box; }
   .mini tr:last-child td { border-bottom-color: transparent; }
   .mini .r { text-align: right; }
   .tw { overflow-x: auto; }
