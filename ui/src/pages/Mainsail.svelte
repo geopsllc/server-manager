@@ -8,6 +8,7 @@
   import { api, ApiError, post } from '../lib/api';
   import ArkTbwCards from '../lib/ArkTbw.svelte';
   import Card from '../lib/Card.svelte';
+  import GatewayCard from '../lib/Gateway.svelte';
   import Icon from '../lib/Icon.svelte';
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
@@ -31,7 +32,7 @@
   let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => j.user === jobFor!.user) : undefined);
   /** The live log viewer: whose, and which sources it starts with. */
   let logsFor = $state<{ user: string; selected: string[] } | null>(null);
-  /** A system ark-tbw's upgrade (a software job, as root). */
+  /** A system ark-tbw's upgrade and ark-gateway's commands (software jobs, as root). */
   const tv = new JobView();
 
   /** When the last answer came. After a pause (a hidden tab, no connection) what's shown is old. */
@@ -90,7 +91,7 @@
       logsFor = { user, selected: ['ark-tbw'] };
       return;
     }
-    const sys = args[0] === 'tbw' && args[1] === 'upgrade' && ov?.tbw.find((t) => t.user === user)?.service === 'system';
+    const sys = args[0] === 'gateway' || (args[0] === 'tbw' && args[1] === 'upgrade' && ov?.tbw.find((t) => t.user === user)?.service === 'system');
     if (sys) tv.starting();
     else jobFor = { user, pending: true };
     try {
@@ -182,7 +183,7 @@
       <div class="jobbar">{#each looseJobs as j (j.user)}{@render jobBtn(j)}{/each}</div>
     {/if}
 
-    {#if !ov.nodes.length && !looseTbw.length}
+    {#if !ov.nodes.length && !looseTbw.length && !ov.gateway}
       <div class="grid">
         <Card title="No Mainsail node on this server" icon="sail" span={12}>
           <p class="muted small">This page finds a node under a regular account by core-control's clone in <span class="mono">~/core-control</span> (its <span class="mono">ark-ms-test</span> branch) or Mainsail's config in <span class="mono">~/.config/mainsail/core</span>. Installing needs sudo, so it runs in a terminal, as that account:</p>
@@ -191,7 +192,7 @@
       </div>
     {/if}
 
-    {#each ov.nodes as n (n.user)}
+    {#each ov.nodes as n, i (n.user)}
       {@const h = health(n)}
       {@const t = tbwOf(n)}
       {@const p = n.process}
@@ -312,6 +313,10 @@
             <div class="trio"><ArkTbwCards part="details" {old} tbw={t} now={nowS} /></div>
           {/if}
 
+          {#if i === 0 && ov.gateway}
+            <GatewayCard gw={ov.gateway} now={nowS} {admin} {old} busy={!!ov.job?.running} run={(a, ask) => runJob(n.user, ['gateway', a], ask)} onlogs={() => (logsFor = { user: n.user, selected: ['ark-gateway'] })} />
+          {/if}
+
           <Card title="Health" icon="activity" span={12}>
             {@const probs = old ? [] : problems(n)}
             <div class="vhead"><span class="pill {h.cls}">{probs.length ? `${probs.length} issue${probs.length === 1 ? '' : 's'}` : n.checks.length && !old ? 'No issues' : 'Updating…'}</span>{#if !old && !probs.length && n.checks[0]}<span class="muted small">{n.checks[0].text}</span>{/if}</div>
@@ -381,6 +386,10 @@
       </section>
     {/each}
 
+    {#if ov.gateway && !ov.nodes.length}
+      <div class="grid"><GatewayCard gw={ov.gateway} now={nowS} {admin} {old} busy={!!ov.job?.running} run={(a, ask) => runJob('', ['gateway', a], ask)} onlogs={() => (logsFor = { user: ov!.accounts[0] ?? '', selected: ['ark-gateway'] })} /></div>
+    {/if}
+
     {#each looseTbw as t (t.user)}
       <section class="node">
         <div class="node-head"><h2><Icon name="users" size={17} /> {t.user} <span class="faint">· reward sharing</span></h2>{#if jobOf(t.user)}{@render jobBtn(jobOf(t.user)!)}{/if}</div>
@@ -420,7 +429,7 @@
     user={logsFor.user}
     network="Mainsail"
     url="/mainsail/logs"
-    sources={[{ id: 'mainsail', label: 'mainsail' }, { id: 'errors', label: 'errors' }, ...(ov?.tbw.some((t) => t.user === logsFor!.user) ? [{ id: 'ark-tbw', label: 'ark-tbw' }] : [])]}
+    sources={[{ id: 'mainsail', label: 'mainsail' }, { id: 'errors', label: 'errors' }, ...(ov?.tbw.some((t) => t.user === logsFor!.user) ? [{ id: 'ark-tbw', label: 'ark-tbw' }] : []), ...(ov?.gateway ? [{ id: 'ark-gateway', label: 'ark-gateway' }] : [])]}
     selected={logsFor.selected}
     from="from pm2's log files and the journal"
     onclose={() => (logsFor = null)}
@@ -428,7 +437,7 @@
 {/if}
 
 {#if tv.open}
-  <JobPopup job={tv.shown(ov?.job)} title="ark-tbw upgrade" onclose={() => tv.close(ov?.job)} />
+  <JobPopup job={tv.shown(ov?.job)} title="Job" onclose={() => tv.close(ov?.job)} />
 {/if}
 
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}

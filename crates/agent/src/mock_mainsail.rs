@@ -4,7 +4,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
-use proto::{ArkTbwSettings, ArkTbwStatus, IceVersion, MsCheck, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator, SoftwareJob};
+use proto::{ArkTbwSettings, ArkTbwStatus, GwBlock, GwHistory, GwRecent, GwService, GwSource, GwStreams, IceVersion, MsCheck, MsGateway, MsGatewayStatus, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator, SoftwareJob};
 
 use crate::mainsail::{State, title};
 
@@ -137,7 +137,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
     } else {
         vec![MsCheck { level: "ok".into(), text: "Mainsail is online and in sync".into() }]
     };
-    MsOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect(), job }
+    MsOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect(), gateway: Some(gateway(st, t, height, job.as_ref().is_some_and(|j| j.running))), job }
 }
 
 fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
@@ -195,6 +195,29 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
         update_error: String::new(),
         config: Some(cfg),
     })
+}
+
+fn gateway(st: &State, t: i64, height: u64, busy: bool) -> MsGateway {
+    let did = |a: &str| st.mock_ran.lock().unwrap().iter().any(|x| x.len() == 2 && x[0] == "gateway" && x[1] == a);
+    let last = st.mock_ran.lock().unwrap().iter().rev().find(|a| a[0] == "gateway").map(|a| a[1].clone());
+    let up = last.as_deref() != Some("stop") || busy;
+    let version = if did("update") && !busy { "0.1.3" } else { "0.1.2" };
+    let ms = t * 1000 - (t % 8) * 1000;
+    let names = [Some("lighthouse"), Some("harbor"), None, Some("beacon_7"), Some("northwind")];
+    let status = MsGatewayStatus {
+        ok: up,
+        problems: if up { vec![] } else { vec!["the service is inactive".into(), "the gateway does not answer on 127.0.0.1:8470".into()] },
+        version: up.then(|| version.into()),
+        installed: version.into(),
+        listen: "127.0.0.1:8470".into(),
+        service: GwService { state: if up { "active" } else { "inactive" }.into(), started: up.then_some((t - 5 * 3600) * 1000), restarts: Some(0), memory_bytes: up.then_some(14_209_024) },
+        block: if up { GwBlock { number: Some(height), age_s: Some(t % 8), lag_ms: Some(473), round: Some(1960) } } else { GwBlock::default() },
+        source: if up { GwSource { last: Some("webhook".into()), pushed: Some(2_241), polled: Some(3) } } else { GwSource::default() },
+        history: GwHistory { keep_days: Some(30), from: up.then_some(height - 102_000), since: up.then_some((t - 9 * 86_400 - 9_000) * 1000), db_bytes: up.then_some(89_358_336) },
+        streams: if up { GwStreams { open: Some(2), peak: Some(20), max: Some(250) } } else { GwStreams::default() },
+        recent: if up { names.iter().enumerate().map(|(i, n)| GwRecent { number: Some(height - i as u64), at: Some(ms - i as i64 * 8000), proposer: Some("0x9f3C1a7E2b4D6c8A0e1F3b5D7c9E1a3B5d7F9e21".into()), username: n.map(String::from), transactions: Some(if i == 3 { 2 } else { 0 }) }).collect() } else { vec![] },
+    };
+    MsGateway { status: Some(status), latest: "0.1.3".into(), update: version != "0.1.3", update_at: t - 700, ..Default::default() }
 }
 
 fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
@@ -284,6 +307,7 @@ pub fn logs(sources: &[&str], cursor: &str, lines: u32) -> (Vec<proto::IceLogLin
     for k in from..=end {
         let h = 24_800_000 + (k * LINE_MS / 1000 - 1_796_000_000).max(0) / 8;
         let (src, msg) = match k % 9 {
+            3 => ("ark-gateway", format!("block {h} pushed, 0 transactions")),
             0 => ("ark-tbw", format!("block {h} split: 3 voters")),
             4 if k % 36 == 4 => ("errors", "WARN: peer 203.0.113.7 timed out".to_string()),
             1 | 5 => ("mainsail", format!("INFO: Received block {h} from 198.51.100.{}", 10 + k % 40)),

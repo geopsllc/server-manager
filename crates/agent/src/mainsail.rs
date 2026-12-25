@@ -15,12 +15,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsCheck, MsConsensus, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
+use proto::{ArkTbwSettings, ArkTbwStatus, IceJob, IceLogLine, IceVersion, MsCheck, MsConsensus, MsGateway, MsNode, MsOverview, MsProcess, MsTbw, MsUpdates, MsValidator};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::joblog::{self, ARG};
 use crate::iceroot::{Account, EXIT_MARK, STEP_FN, TITLE_MARK, amount_ok, candidates, dir_size, now, output, parse_job, parse_tbw_check, peers, read_plain, runuser, safe, space, strip_ansi, tbw_error, toml_get, toml_set, toml_str, unit_running, write_as};
+use crate::gateway;
 use crate::software;
 
 const TOOL_DIR: &str = "core-control";
@@ -62,6 +63,8 @@ pub struct State {
     /// Results read in the background: key -> (when, value).
     cache: Mutex<HashMap<String, (Instant, Value)>>,
     busy: Mutex<HashSet<String>>,
+    /// An ark-gateway job ran at the last look.
+    pub gateway_busy: std::sync::atomic::AtomicBool,
     /// Job logs: <dir>/<user>.log.
     jobs_dir: PathBuf,
     /// Validator names set on the page, per account.
@@ -83,6 +86,7 @@ impl State {
             mock,
             cache: Default::default(),
             busy: Default::default(),
+            gateway_busy: Default::default(),
             jobs_dir: dir.join("mainsail"),
             names_file: dir.join("mainsail-validators.json"),
             mock_jobs: Default::default(),
@@ -94,7 +98,7 @@ impl State {
     }
 
     /// The last value of a background read, and a new read when it's due.
-    fn bg<T, F>(&'static self, key: String, every: Duration, f: F) -> Option<T>
+    pub(crate) fn bg<T, F>(&'static self, key: String, every: Duration, f: F) -> Option<T>
     where
         T: Serialize + DeserializeOwned,
         F: std::future::Future<Output = T> + Send + 'static,
@@ -112,7 +116,7 @@ impl State {
 
     /// Is the last value too old to judge by (or not there yet)? Reads stop while nobody looks at
     /// the page, so its first answer holds what was true back then.
-    fn old(&self, key: &str, every: Duration) -> bool {
+    pub(crate) fn old(&self, key: &str, every: Duration) -> bool {
         self.cache.lock().unwrap().get(key).is_none_or(|l| l.0.elapsed() > every + GRACE)
     }
 
@@ -172,21 +176,26 @@ fn run_as(a: &Account, prog: &str, args: &[&str]) -> std::process::Command {
 // ---------- overview ----------
 
 pub async fn overview(st: &'static State, sw: &'static software::State) -> MsOverview {
-    let job = software::job(sw).filter(|j| j.title.contains("ark-tbw"));
+    let job = software::job(sw).filter(|j| j.title.contains("ark-tbw") || gateway::is_job(j));
     if st.mock {
         return crate::mock_mainsail::overview(st, job);
     }
-    let sw_busy = job.as_ref().is_some_and(|j| j.running);
-    let mut o = MsOverview { accounts: candidates().into_iter().map(|a| a.name).collect(), job, jobs: jobs(st).await, tbw: tbw_all(st, sw_busy).await, ..Default::default() };
+    let running = |gw: bool| job.as_ref().is_some_and(|j| j.running && gateway::is_job(j) == gw);
+    let sw_busy = running(false);
+    let gw = gateway::read(st, running(true));
+    let mut o = MsOverview { accounts: candidates().into_iter().map(|a| a.name).collect(), job, jobs: jobs(st).await, tbw: tbw_all(st, sw_busy).await, gateway: gw, ..Default::default() };
     let names = names(st);
     for a in nodes_here() {
         let tbw = o.tbw.iter().find(|t| t.user == a.name);
-        o.nodes.push(node(st, &a, tbw, names.get(&a.name).cloned().unwrap_or_default()).await);
+        // The page shows ark-gateway, one for the whole server, with the first node.
+        let gw = o.gateway.as_ref().filter(|_| o.nodes.is_empty());
+        let n = node(st, &a, tbw, gw, names.get(&a.name).cloned().unwrap_or_default()).await;
+        o.nodes.push(n);
     }
     o
 }
 
-async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: String) -> MsNode {
+async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, gw: Option<&MsGateway>, page_name: String) -> MsNode {
     let conf = read_plain(&a.home.join(TOOL_DIR).join("project.conf")).unwrap_or_default();
     let crypto: Value = read_plain(&data_dir(a).join("crypto.json")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let port = |k: &str, d: u16| conf_get(&conf, k).parse().unwrap_or(d);
@@ -304,7 +313,7 @@ async fn node(st: &'static State, a: &Account, tbw: Option<&MsTbw>, page_name: S
     if n.tool {
         n.updates = updates(st, a).await;
     }
-    n.checks = checks(&n, tbw);
+    n.checks = checks(&n, tbw, gw);
     n
 }
 
@@ -599,7 +608,7 @@ pub fn parse_updates(text: &str) -> MsUpdates {
 }
 
 /// What's wrong, worst first; one "ok" line when nothing is.
-fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
+fn checks(n: &MsNode, tbw: Option<&MsTbw>, gw: Option<&MsGateway>) -> Vec<MsCheck> {
     let mut v = vec![];
     let mut add = |level: &str, text: String| v.push(MsCheck { level: level.into(), text });
     let old = |p: &str| n.updating.iter().any(|x| x == p);
@@ -673,9 +682,15 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>) -> Vec<MsCheck> {
             add("warn", format!("ark-tbw: {}", t.error));
         }
     }
+    if let Some(g) = gw.filter(|g| !g.updating) {
+        let ok = g.status.as_ref().is_some_and(|s| s.ok);
+        if let Some(p) = g.status.as_ref().map_or(Some(&g.error), |s| s.problems.first()) {
+            add(if ok { "warn" } else { "fail" }, format!("ark-gateway: {p}"));
+        }
+    }
     v.sort_by_key(|c| if c.level == "fail" { 0 } else { 1 });
     // Nothing wrong so far, but not all is read again yet: no verdict.
-    if v.is_empty() && (n.updating.iter().any(|p| p != "consensus") || tbw.is_some_and(|t| t.updating)) {
+    if v.is_empty() && (n.updating.iter().any(|p| p != "consensus") || tbw.is_some_and(|t| t.updating) || gw.is_some_and(|g| g.updating)) {
         return v;
     }
     if v.is_empty() {
@@ -753,6 +768,7 @@ pub fn check_args(args: &[String]) -> Result<()> {
         ["start" | "restart" | "stop" | "status" | "logs" | "secret-clear"] => true,
         ["update", "core" | "self" | "check"] => true,
         ["tbw", x] => TBW_ACTIONS.contains(x),
+        ["gateway", x] => gateway::action_ok(x),
         ["tbw-share", p] => percent_ok(p),
         ["tbw-install", name, api, share, keep] => name_ok(name) && (*api == "-" || api_ok(api)) && percent_ok(share) && (*keep == "-" || address_ok(keep)),
         _ => false,
@@ -860,6 +876,12 @@ pub fn output_source(st: &'static State, user: &str) -> Option<joblog::Source> {
 
 pub async fn start_job(st: &'static State, sw: &'static software::State, user: &str, args: Vec<String>) -> Result<String> {
     check_args(&args)?;
+    if args[0] == "gateway" {
+        if st.mock {
+            st.mock_ran.lock().unwrap().push(args.clone());
+        }
+        return gateway::run(sw, st.mock, &args[1]).await;
+    }
     if st.mock {
         if args == ["tbw", "upgrade"] {
             // A system service: the root software job, as on a server.
@@ -1123,11 +1145,11 @@ pub async fn dismiss_job(st: &State, user: &str) -> Result<String> {
 
 // ---------- logs ----------
 
-const LOG_SOURCES: &[&str] = &["mainsail", "errors", "ark-tbw"];
+const LOG_SOURCES: &[&str] = &["mainsail", "errors", "ark-tbw", "ark-gateway"];
 /// The most read from a file in one go.
 const LOG_MAX: u64 = 1 << 20;
 
-/// Mainsail's pm2 logs (read as root, by offset; a link is refused) and ark-tbw's journal:
+/// Mainsail's pm2 logs (read as root, by offset; a link is refused), ark-tbw's and ark-gateway's journal:
 /// the newest `lines` of each, or what came after `cursor`.
 pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, lines: u32) -> Result<(Vec<IceLogLine>, String)> {
     let sources: Vec<&str> = LOG_SOURCES.iter().copied().filter(|s| sources.is_empty() || sources.iter().any(|x| x == s)).collect();
@@ -1142,7 +1164,7 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
         if v.len() > 512 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-:".contains(&b)) {
             bail!("bad cursor");
         }
-        let k = ["o", "e", "j"].into_iter().find(|x| *x == k).context("bad cursor")?;
+        let k = ["o", "e", "j", "g"].into_iter().find(|x| *x == k).context("bad cursor")?;
         cur.insert(k, v.to_string());
     }
     let pos = |k: &str| cur.get(k).and_then(|v| v.split_once(':')).and_then(|(i, o)| Some((i.parse().ok()?, o.parse().ok()?)));
@@ -1166,19 +1188,24 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
         }
         next.push(format!("{key}:{ino}:{off}"));
     }
-    if sources.contains(&"ark-tbw") {
+    for (src, key) in [("ark-tbw", "j"), ("ark-gateway", "g")] {
+        if !sources.contains(&src) {
+            continue;
+        }
         let mut c = std::process::Command::new("/usr/bin/journalctl");
         c.args(["--no-pager", "-o", "json", "-n", &lines.to_string()]);
-        if let Some(j) = cur.get("j") {
+        if let Some(j) = cur.get(key) {
             c.arg(format!("--after-cursor={j}"));
         }
-        if tbw_service(&a) == "user" {
+        if src == "ark-gateway" {
+            c.arg(format!("_SYSTEMD_UNIT={}", gateway::UNIT));
+        } else if tbw_service(&a) == "user" {
             c.args([format!("_SYSTEMD_USER_UNIT={TBW_UNIT}"), format!("_UID={}", a.uid)]);
         } else {
             c.arg(format!("_SYSTEMD_UNIT={TBW_UNIT}"));
         }
         let o = output(c, Duration::from_secs(15)).await?;
-        let mut last = cur.get("j").cloned().unwrap_or_default();
+        let mut last = cur.get(key).cloned().unwrap_or_default();
         for l in String::from_utf8_lossy(&o.stdout).lines() {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
             if let Some(c) = v["__CURSOR"].as_str() {
@@ -1190,10 +1217,10 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
                 _ => continue,
             };
             let t = v["__REALTIME_TIMESTAMP"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) / 1000;
-            out.push(IceLogLine { t, role: "ark-tbw".into(), msg: strip_ansi(&msg) });
+            out.push(IceLogLine { t, role: src.into(), msg: strip_ansi(&msg) });
         }
         if !last.is_empty() {
-            next.push(format!("j:{last}"));
+            next.push(format!("{key}:{last}"));
         }
     }
     out.sort_by_key(|l| l.t);
@@ -1561,17 +1588,24 @@ mod tests {
     #[test]
     fn old_values_give_no_verdict() {
         let mut n = MsNode { tool: true, pm2: true, process: Some(MsProcess { status: "online".into(), ..Default::default() }), height: Some(100), net_height: Some(5100), peers_in: 3, validator_error: "no answer".into(), ..Default::default() };
-        assert!(checks(&n, None)[0].text.contains("5000 blocks behind"));
+        assert!(checks(&n, None, None)[0].text.contains("5000 blocks behind"));
         n.updating = vec!["sync".into(), "validator".into()];
-        assert!(checks(&n, None).is_empty());
+        assert!(checks(&n, None, None).is_empty());
         // The network's consensus isn't part of the verdict, and a real problem still shows.
         n.updating = vec!["consensus".into()];
         n.net_height = n.height;
         n.validator_error.clear();
-        assert_eq!(checks(&n, None)[0].level, "ok");
+        assert_eq!(checks(&n, None, None)[0].level, "ok");
+        // ark-gateway's own words: a warning while it serves, else a failure.
+        let mut g = MsGateway { status: Some(proto::MsGatewayStatus { ok: true, problems: vec!["all streams are taken".into()], ..Default::default() }), ..Default::default() };
+        assert_eq!((checks(&n, None, Some(&g))[0].level.as_str(), checks(&n, None, Some(&g))[0].text.as_str()), ("warn", "ark-gateway: all streams are taken"));
+        g.status.as_mut().unwrap().ok = false;
+        assert_eq!(checks(&n, None, Some(&g))[0].level, "fail");
+        g.updating = true;
+        assert!(checks(&n, None, Some(&g)).is_empty());
         n.updating = vec!["sync".into()];
         n.process.as_mut().unwrap().status = "stopped".into();
-        assert_eq!(checks(&n, None)[0].level, "fail");
+        assert_eq!(checks(&n, None, None)[0].level, "fail");
     }
 
     #[test]

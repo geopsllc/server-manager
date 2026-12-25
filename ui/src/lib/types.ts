@@ -1067,6 +1067,34 @@ export interface MsOverview {
   jobs: IceJob[];
   tbw: MsTbw[];
   job: SoftwareJob | null;
+  /** null where ark-gateway isn't installed. */
+  gateway: MsGateway | null;
+}
+
+export interface MsGateway {
+  status: MsGatewayStatus | null;
+  error: string;
+  /** The status is too old to judge: a new read is on its way. */
+  updating: boolean;
+  latest: string;
+  update: boolean;
+  update_at: number;
+  update_error: string;
+}
+
+/** `ark-gateway status --json`: times are Unix ms, null is what it doesn't know. */
+export interface MsGatewayStatus {
+  ok: boolean;
+  problems: string[];
+  version: string | null;
+  installed: string;
+  listen: string;
+  service: { state: string; started: number | null; restarts: number | null; memory_bytes: number | null };
+  block: { number: number | null; age_s: number | null; lag_ms: number | null; round: number | null };
+  source: { last: string | null; pushed: number | null; polled: number | null };
+  history: { from: number | null; since: number | null; keep_days: number | null; db_bytes: number | null };
+  streams: { open: number | null; peak: number | null; max: number | null };
+  recent: { number: number | null; at: number | null; proposer: string | null; username: string | null; transactions: number | null }[];
 }
 
 export interface MsConsensus {

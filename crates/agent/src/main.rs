@@ -14,6 +14,7 @@ mod exports;
 mod fail2ban;
 mod files;
 mod fstab;
+mod gateway;
 mod iceroot;
 mod mainsail;
 mod incus;

@@ -2317,8 +2317,104 @@ pub struct MsOverview {
     /// Jobs, running or last finished, one per account (`network` is "mainsail").
     pub jobs: Vec<IceJob>,
     pub tbw: Vec<MsTbw>,
-    /// The software job (a system ark-tbw upgrade), if one runs or just ran.
+    /// The software job (a system ark-tbw upgrade, an ark-gateway command), if one runs or just ran.
     pub job: Option<SoftwareJob>,
+    /// None where ark-gateway isn't installed.
+    #[serde(default)]
+    pub gateway: Option<MsGateway>,
+}
+
+/// ark-gateway on this server: `ark-gateway status --json`, and whether a newer one is out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MsGateway {
+    pub status: Option<MsGatewayStatus>,
+    /// Why there's no status.
+    pub error: String,
+    /// The status is too old to judge: a new read is on its way.
+    pub updating: bool,
+    /// The newest release ("" = not checked yet), and whether it's newer than the installed one.
+    pub latest: String,
+    pub update: bool,
+    /// Unix seconds of that check, and why it failed.
+    pub update_at: i64,
+    pub update_error: String,
+}
+
+/// Its own report: times are Unix ms, None is what it doesn't know (nearly all when stopped).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MsGatewayStatus {
+    /// It serves current data; `problems` can still name something to look at.
+    pub ok: bool,
+    pub problems: Vec<String>,
+    /// The running version, and the installed one (they differ until a restart).
+    pub version: Option<String>,
+    pub installed: String,
+    pub listen: String,
+    pub service: GwService,
+    pub block: GwBlock,
+    pub source: GwSource,
+    pub history: GwHistory,
+    pub streams: GwStreams,
+    /// The newest five blocks.
+    pub recent: Vec<GwRecent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwService {
+    pub state: String,
+    pub started: Option<i64>,
+    pub restarts: Option<u32>,
+    pub memory_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwBlock {
+    pub number: Option<u64>,
+    pub age_s: Option<i64>,
+    /// Block time to arrival.
+    pub lag_ms: Option<i64>,
+    pub round: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwSource {
+    /// webhook (pushed by the node) | rpc (polled) | rest (just started).
+    pub last: Option<String>,
+    /// Blocks since the start.
+    pub pushed: Option<u64>,
+    pub polled: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwHistory {
+    /// The oldest block kept, and its time.
+    pub from: Option<u64>,
+    pub since: Option<i64>,
+    pub keep_days: Option<u32>,
+    pub db_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwStreams {
+    pub open: Option<u32>,
+    pub peak: Option<u32>,
+    pub max: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GwRecent {
+    pub number: Option<u64>,
+    pub at: Option<i64>,
+    pub proposer: Option<String>,
+    pub username: Option<String>,
+    pub transactions: Option<u32>,
 }
 
 /// Mainsail's consensus as the public API shows it. A block is final once it's committed
