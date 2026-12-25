@@ -1746,12 +1746,12 @@ async fn handle(agent: &Agent, req: Request) -> Result<Response> {
         }
         Request::ArkOverview { session } => {
             require!(agent, &session, Need::Admin);
-            Ok(Response::ArkOverview(ark::overview(agent.ark).await))
+            Ok(Response::ArkOverview(ark::overview(agent.ark, agent.mainsail, agent.software).await))
         }
         Request::ArkJob { session, user, args } => {
             let s = require!(agent, &session, Need::Elevated);
             info!(user = %s.username, account = %user, cmd = %args.join(" "), "ark job");
-            Ok(done(ark::start_job(agent.ark, &user, args).await))
+            Ok(done(ark::start_job(agent.ark, agent.software, &user, args).await))
         }
         Request::ArkSecret { session, user, phrase } => {
             let s = require!(agent, &session, Need::Elevated);

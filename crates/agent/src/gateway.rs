@@ -1,6 +1,6 @@
-//! ark-gateway, the indexer that feeds explorers and wallets from the local Mainsail node:
-//! one system service, shown on the Mainsail page where it's installed. Its own commands
-//! say how it is and control it.
+//! ark-gateway, the indexer that feeds explorers and wallets from the local node: one system
+//! service per server, for Mainsail or for ARK Core v3, shown on that chain's page. Its own
+//! commands say how it is and control it, the same for both.
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -16,6 +16,7 @@ use crate::software;
 
 pub const BIN: &str = "/usr/local/bin/ark-gateway";
 pub const UNIT: &str = "ark-gateway.service";
+const CONFIG: &str = "/etc/ark-gateway.toml";
 /// One block time.
 const STATUS_EVERY: Duration = Duration::from_secs(8);
 /// GitHub allows 60 requests an hour per address.
@@ -30,6 +31,32 @@ struct Update {
     newer: bool,
     at: i64,
     error: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Chain {
+    Mainsail,
+    Core,
+}
+
+/// The chain a config is for: Core's names the relay's `api`, Mainsail's `rpc` and `rest`.
+fn chain(config: &str) -> Chain {
+    let top = config.lines().map(str::trim).take_while(|l| !l.starts_with('['));
+    if top.filter_map(|l| l.split_once('=')).any(|(k, _)| k.trim() == "api") { Chain::Core } else { Chain::Mainsail }
+}
+
+/// Is it on this server, for this chain?
+pub fn here(c: Chain) -> bool {
+    Path::new(BIN).is_file() && chain(&std::fs::read_to_string(CONFIG).unwrap_or_default()) == c
+}
+
+/// What it says is wrong, for its node's health: a warning while it serves, else a failure.
+pub fn check(g: &MsGateway) -> Option<(&'static str, String)> {
+    if g.updating {
+        return None;
+    }
+    let p = g.status.as_ref().map_or(Some(&g.error), |s| s.problems.first())?;
+    Some((if g.status.as_ref().is_some_and(|s| s.ok) { "warn" } else { "fail" }, format!("ark-gateway: {p}")))
 }
 
 pub fn action_ok(a: &str) -> bool {
@@ -59,9 +86,9 @@ fn parse(stdout: &[u8], stderr: &[u8]) -> (Option<MsGatewayStatus>, String) {
     }
 }
 
-/// None where it isn't installed. `busy`: one of its jobs runs.
-pub fn read(st: &'static State, busy: bool) -> Option<MsGateway> {
-    if !Path::new(BIN).is_file() {
+/// None where it isn't installed for this chain. `busy`: one of its jobs runs.
+pub fn read(st: &'static State, c: Chain, busy: bool) -> Option<MsGateway> {
+    if !here(c) {
         return None;
     }
     // While a job changes it and once right after, it's read on every look.
@@ -141,6 +168,13 @@ mod tests {
             let s = parse(&std::fs::read(p).unwrap(), b"").0.unwrap();
             assert!(s.block.number.is_some() && s.streams.max.is_some() && s.history.since.is_some() && !s.recent.is_empty());
         }
+    }
+
+    #[test]
+    fn chain_of_a_config() {
+        assert_eq!(chain("# api = x\nlisten = \"127.0.0.1:8470\"\napi = \"http://127.0.0.1:4003/api\"\n[webhook]\nnode = \"x\"\n"), Chain::Core);
+        assert_eq!(chain("rpc = \"http://127.0.0.1:4008\"\nrest = \"http://127.0.0.1:4003/api\"\n[webhook]\napi = \"x\"\n"), Chain::Mainsail);
+        assert_eq!(chain(""), Chain::Mainsail);
     }
 
     #[test]

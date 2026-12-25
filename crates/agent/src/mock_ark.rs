@@ -3,7 +3,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
-use proto::{ArkNode, ArkOverview, C3Block, C3Run, C3Tbw, C3TbwConfig, C3TbwStatus, C3Voter, IceVersion, MsCheck, MsConsensus, MsProcess, MsUpdates, MsValidator};
+use proto::{ArkNode, ArkOverview, C3Block, C3Run, C3Tbw, C3TbwConfig, C3TbwStatus, C3Voter, IceVersion, MsCheck, MsConsensus, MsProcess, MsUpdates, MsValidator, SoftwareJob};
 
 use crate::ark::{State, title};
 
@@ -29,7 +29,7 @@ fn proc(status_ok: bool, pid: u32, since: i64, mem: u64, cpu: f32, version: &str
     MsProcess { status: if status_ok { "online" } else { "stopped" }.into(), pid: if status_ok { pid } else { 0 }, since, restarts: 0, memory: if status_ok { mem } else { 0 }, cpu: if status_ok { cpu } else { 0.0 }, version: version.into() }
 }
 
-pub fn overview(st: &State) -> ArkOverview {
+pub fn overview(st: &State, job: Option<SoftwareJob>) -> ArkOverview {
     let t = now();
     // ARK forges a block every 8 s.
     let height = 38_132_867 + ((t - 1_797_440_000).max(0) / 8) as u64;
@@ -119,7 +119,14 @@ pub fn overview(st: &State) -> ArkOverview {
     } else {
         vec![MsCheck { level: "ok".into(), text: "Core is online and in sync".into() }]
     };
-    ArkOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect() }
+    let mut g = crate::mock_mainsail::gateway(&st.mock_ran.lock().unwrap(), t, height, job.as_ref().is_some_and(|j| j.running));
+    if let Some(s) = &mut g.status {
+        s.block.round = s.block.round.map(|_| (height - 1) / 51 + 1);
+        for b in &mut s.recent {
+            b.proposer = Some(KEY.into());
+        }
+    }
+    ArkOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect(), gateway: Some(g), job }
 }
 
 fn tbw(st: &State, t: i64, height: u64) -> Option<C3Tbw> {
@@ -287,6 +294,7 @@ pub fn logs(sources: &[&str], cursor: &str, lines: u32) -> (Vec<proto::IceLogLin
             3 if k % 44 == 3 => ("tbw", format!("Processed block in 0.4120 seconds (height {h})")),
             7 if k % 66 == 7 => ("errors", "WARN : Peer 203.0.113.7 disconnected: timeout".to_string()),
             9 if k % 99 == 9 => ("pay", "End Script - Looping".to_string()),
+            4 => ("ark-gateway", format!("block {h} pushed, 0 transactions")),
             1 | 5 => ("relay", format!("INFO : Received 1 transaction from 198.51.100.{}", 10 + k % 40)),
             _ => ("relay", format!("INFO : Downloaded 1 new block accounting for a total of 1 transaction ({h})")),
         };

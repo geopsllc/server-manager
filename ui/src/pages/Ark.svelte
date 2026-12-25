@@ -10,11 +10,14 @@
   import ArkDialog, { type ArkDialogKind } from '../lib/ArkDialog.svelte';
   import C3TbwCards from '../lib/C3Tbw.svelte';
   import Card from '../lib/Card.svelte';
+  import GatewayCard from '../lib/Gateway.svelte';
   import Icon from '../lib/Icon.svelte';
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
   import JobChip from '../lib/JobChip.svelte';
+  import JobPopup from '../lib/JobPopup.svelte';
   import { atLeast, bytes, duration } from '../lib/format';
+  import { JobView } from '../lib/jobview.svelte';
   import type { ArkNode, ArkOverview, IceJob, IceVersion, Me, MsProcess } from '../lib/types';
 
   let { me }: { me: Me } = $props();
@@ -28,6 +31,9 @@
   let jobFor = $state<{ user: string; pending: boolean } | null>(null);
   let shownJob = $derived(jobFor && !jobFor.pending ? ov?.jobs.find((j) => j.user === jobFor!.user) : undefined);
   let logsFor = $state<{ user: string; selected: string[] } | null>(null);
+
+  /** ark-gateway's commands (software jobs, as root). */
+  const tv = new JobView();
 
   /** When the last answer came. After a pause (a hidden tab, no connection) what's shown is old. */
   let gotS = $state(0);
@@ -52,7 +58,7 @@
           if (document.visibilityState === 'visible') load().finally(tick);
           else tick();
         },
-        ov?.jobs.some((j) => j.running) ? 1200 : 3000,
+        ov?.job?.running || ov?.jobs.some((j) => j.running) ? 1200 : 3000,
       );
     };
     tick();
@@ -80,15 +86,19 @@
 
   async function runJob(user: string, args: string[], ask?: string) {
     if (ask && !confirm(ask)) return;
-    jobFor = { user, pending: true };
+    const sys = args[0] === 'gateway';
+    if (sys) tv.starting();
+    else jobFor = { user, pending: true };
     try {
       await post('/ark/job', { user, args });
     } catch (e) {
-      jobFor = null;
+      if (sys) tv.refused();
+      else jobFor = null;
       flash('bad', e instanceof ApiError ? e.message : String(e));
     }
     await load();
-    if (jobFor?.pending) jobFor = { ...jobFor, pending: false };
+    if (sys) tv.started();
+    else if (jobFor?.pending) jobFor = { ...jobFor, pending: false };
   }
 
   async function started(user: string) {
@@ -172,7 +182,7 @@
       <div class="jobbar">{#each looseJobs as j (j.user)}{@render jobBtn(j)}{/each}</div>
     {/if}
 
-    {#if !ov.nodes.length && !looseTbw.length}
+    {#if !ov.nodes.length && !looseTbw.length && !ov.gateway}
       <div class="grid">
         <Card title="No ARK Core node on this server" icon="ark" span={12}>
           <p class="muted small">This page finds a Core v3 node under a regular account by core-control's clone in <span class="mono">~/core-control</span> (its <span class="mono">ark-mainnet</span> or <span class="mono">ark-mainnet-git</span> branch) or Core's config in <span class="mono">~/.config/ark-core/mainnet</span>, and core3-tbw in <span class="mono">~/core3-tbw</span>. Installing needs sudo, so it runs in a terminal, as that account:</p>
@@ -181,7 +191,7 @@
       </div>
     {/if}
 
-    {#each ov.nodes as n (n.user)}
+    {#each ov.nodes as n, i (n.user)}
       {@const h = health(n)}
       {@const t = tbwOf(n)}
       {@const r = n.relay}
@@ -303,6 +313,9 @@
             <div class="trio"><C3TbwCards part="details" {old} tbw={t} now={nowS} /></div>
           {/if}
 
+          {#if i === 0 && ov.gateway}
+            <GatewayCard gw={ov.gateway} now={nowS} {admin} {old} busy={!!ov.job?.running} run={(a, ask) => runJob(n.user, ['gateway', a], ask)} onlogs={() => (logsFor = { user: n.user, selected: ['ark-gateway'] })} />
+          {/if}
           <Card title="Health" icon="activity" span={12}>
             {@const probs = old ? [] : problems(n)}
             <div class="vhead"><span class="pill {h.cls}">{probs.length ? `${probs.length} issue${probs.length === 1 ? '' : 's'}` : n.checks.length && !old ? 'No issues' : 'Updating…'}</span>{#if !old && !probs.length && n.checks[0]}<span class="muted small">{n.checks[0].text}</span>{/if}</div>
@@ -381,6 +394,10 @@
       </section>
     {/each}
 
+    {#if ov.gateway && !ov.nodes.length}
+      <div class="grid"><GatewayCard gw={ov.gateway} now={nowS} {admin} {old} busy={!!ov.job?.running} run={(a, ask) => runJob('', ['gateway', a], ask)} onlogs={() => (logsFor = { user: ov!.accounts[0] ?? '', selected: ['ark-gateway'] })} /></div>
+    {/if}
+
     {#each looseTbw as t (t.user)}
       <section class="node">
         <div class="node-head"><h2><Icon name="users" size={17} /> {t.user} <span class="faint">· reward sharing</span></h2>{#if jobOf(t.user)}{@render jobBtn(jobOf(t.user)!)}{/if}</div>
@@ -419,11 +436,15 @@
     user={logsFor.user}
     network="ARK"
     url="/ark/logs"
-    sources={[{ id: 'relay', label: 'relay' }, { id: 'forger', label: 'forger' }, { id: 'errors', label: 'errors' }, ...(ov?.tbw.some((t) => t.user === logsFor!.user) ? [{ id: 'tbw', label: 'tbw' }, { id: 'pay', label: 'pay' }] : [])]}
+    sources={[{ id: 'relay', label: 'relay' }, { id: 'forger', label: 'forger' }, { id: 'errors', label: 'errors' }, ...(ov?.tbw.some((t) => t.user === logsFor!.user) ? [{ id: 'tbw', label: 'tbw' }, { id: 'pay', label: 'pay' }] : []), ...(ov?.gateway ? [{ id: 'ark-gateway', label: 'ark-gateway' }] : [])]}
     selected={logsFor.selected}
-    from="from pm2's log files"
+    from={ov?.gateway ? "from pm2's log files and the journal" : "from pm2's log files"}
     onclose={() => (logsFor = null)}
   />
+{/if}
+
+{#if tv.open}
+  <JobPopup job={tv.shown(ov?.job)} title="Job" onclose={() => tv.close(ov?.job)} />
 {/if}
 
 {#if toast}<div class="toast {toast.cls}">{toast.text}</div>{/if}
@@ -433,7 +454,7 @@
   .trio { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .trio > :global(.card) { grid-column: auto !important; }
   @media (max-width: 1240px) { .trio { grid-template-columns: minmax(0, 1fr); } }
-  @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span 6 !important; } }
+  @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span max(6, var(--span)) !important; } }
   @media (max-width: 700px) { .grid > :global(.card) { grid-column: span 12 !important; } }
   .node { margin-bottom: 22px; }
   .node-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 12px; }

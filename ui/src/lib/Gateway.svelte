@@ -34,6 +34,8 @@
   const current = $derived(!!gw.latest && !gw.update && !gw.update_error);
   const verTitle = $derived(gw.update_error ? `Update check failed: ${gw.update_error}` : gw.update_at ? `Checked ${since(gw.update_at * 1000)}` : '');
 
+  /** How the newest block came: Mainsail's words and Core's. */
+  const from: Record<string, string> = { webhook: 'pushed', rpc: 'polled', poll: 'polled', 'catch-up': 'catching up' };
   const num = (v: number) => v.toLocaleString();
   const secs = (ms: number) => Math.max(0, now - Math.floor(ms / 1000));
   const ago = (ms: number) => (secs(ms) < 90 ? `${secs(ms)}s ago` : `${duration(secs(ms))} ago`);
@@ -79,7 +81,7 @@
         <dt>Block</dt><dd title={s.block.round != null ? `Round ${num(s.block.round)}` : ''}>{num(s.block.number)}{#if !updating && s.recent[0]?.number === s.block.number && s.recent[0].at}{' · '}{ago(s.recent[0].at)}{:else if !updating && s.block.age_s != null}{' · '}{s.block.age_s}s ago{/if}</dd>
       {/if}
       {#if s.block.lag_ms != null}
-        <dt>Delay</dt><dd title="From the block's time to its arrival here. Blocks since the start: {num(s.source.pushed ?? 0)} pushed by the node, {num(s.source.polled ?? 0)} polled">{(s.block.lag_ms / 1000).toFixed(2)} s · {s.source.last === 'webhook' ? 'pushed' : s.source.last === 'rpc' ? 'polled' : 'starting'}</dd>
+        <dt>Delay</dt><dd title="From the block's time to its arrival here. Blocks since the start: {num(s.source.pushed ?? 0)} pushed by the node, {num(s.source.polled ?? 0)} polled">{(s.block.lag_ms / 1000).toFixed(2)} s · {from[s.source.last ?? ''] ?? 'starting'}</dd>
       {/if}
       {#if s.streams.open != null}
         <dt>Streams</dt><dd title="Open explorer pages and wallets; at most {s.streams.peak ?? '—'} at once since the start" class:warn-text={s.streams.max != null && s.streams.open >= s.streams.max}>{s.streams.open} open{s.streams.max != null ? ` of ${s.streams.max}` : ''}</dd>

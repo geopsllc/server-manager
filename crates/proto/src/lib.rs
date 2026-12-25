@@ -2322,7 +2322,7 @@ pub struct MsOverview {
     pub tbw: Vec<MsTbw>,
     /// The software job (a system ark-tbw upgrade, an ark-gateway command), if one runs or just ran.
     pub job: Option<SoftwareJob>,
-    /// None where ark-gateway isn't installed.
+    /// None where ark-gateway isn't installed for Mainsail.
     #[serde(default)]
     pub gateway: Option<MsGateway>,
 }
@@ -2385,7 +2385,7 @@ pub struct GwBlock {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GwSource {
-    /// webhook (pushed by the node) | rpc (polled) | rest (just started).
+    /// webhook (pushed by the node) | rpc, poll (polled) | catch-up | rest, start (just started).
     pub last: Option<String>,
     /// Blocks since the start.
     pub pushed: Option<u64>,
@@ -2760,6 +2760,12 @@ pub struct ArkOverview {
     /// Jobs, running or last finished, one per account (`network` is "ark").
     pub jobs: Vec<IceJob>,
     pub tbw: Vec<C3Tbw>,
+    /// The software job, when it's an ark-gateway command that runs or just ran.
+    #[serde(default)]
+    pub job: Option<SoftwareJob>,
+    /// None where ark-gateway isn't installed for Core.
+    #[serde(default)]
+    pub gateway: Option<MsGateway>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

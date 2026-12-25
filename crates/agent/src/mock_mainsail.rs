@@ -137,7 +137,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
     } else {
         vec![MsCheck { level: "ok".into(), text: "Mainsail is online and in sync".into() }]
     };
-    MsOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect(), gateway: Some(gateway(st, t, height, job.as_ref().is_some_and(|j| j.running))), job }
+    MsOverview { accounts: vec!["alice".into(), "bob".into()], nodes: vec![n], jobs: jobs(st), tbw: tbw.into_iter().collect(), gateway: Some(gateway(&st.mock_ran.lock().unwrap(), t, height, job.as_ref().is_some_and(|j| j.running))), job }
 }
 
 fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
@@ -197,9 +197,10 @@ fn tbw(st: &State, t: i64, height: u64, upgrading: bool) -> Option<MsTbw> {
     })
 }
 
-fn gateway(st: &State, t: i64, height: u64, busy: bool) -> MsGateway {
-    let did = |a: &str| st.mock_ran.lock().unwrap().iter().any(|x| x.len() == 2 && x[0] == "gateway" && x[1] == a);
-    let last = st.mock_ran.lock().unwrap().iter().rev().find(|a| a[0] == "gateway").map(|a| a[1].clone());
+/// `ran`: the jobs started so far.
+pub fn gateway(ran: &[Vec<String>], t: i64, height: u64, busy: bool) -> MsGateway {
+    let did = |a: &str| ran.iter().any(|x| x.len() == 2 && x[0] == "gateway" && x[1] == a);
+    let last = ran.iter().rev().find(|a| a[0] == "gateway").map(|a| a[1].clone());
     let up = last.as_deref() != Some("stop") || busy;
     let version = if did("update") && !busy { "0.1.3" } else { "0.1.2" };
     let ms = t * 1000 - (t % 8) * 1000;

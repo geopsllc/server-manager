@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::joblog::{self, ARG};
 use crate::iceroot::{Account, EXIT_MARK, STEP_FN, TITLE_MARK, amount_ok, candidates, dir_size, now, output, parse_job, parse_tbw_check, peers, read_plain, runuser, safe, space, strip_ansi, tbw_error, toml_get, toml_set, toml_str, unit_running, write_as};
-use crate::gateway;
+use crate::gateway::{self, Chain};
 use crate::software;
 
 const TOOL_DIR: &str = "core-control";
@@ -176,13 +176,13 @@ fn run_as(a: &Account, prog: &str, args: &[&str]) -> std::process::Command {
 // ---------- overview ----------
 
 pub async fn overview(st: &'static State, sw: &'static software::State) -> MsOverview {
-    let job = software::job(sw).filter(|j| j.title.contains("ark-tbw") || gateway::is_job(j));
+    let job = software::job(sw).filter(|j| j.title.contains("ark-tbw") || gateway::is_job(j) && (st.mock || gateway::here(Chain::Mainsail)));
     if st.mock {
         return crate::mock_mainsail::overview(st, job);
     }
     let running = |gw: bool| job.as_ref().is_some_and(|j| j.running && gateway::is_job(j) == gw);
     let sw_busy = running(false);
-    let gw = gateway::read(st, running(true));
+    let gw = gateway::read(st, Chain::Mainsail, running(true));
     let mut o = MsOverview { accounts: candidates().into_iter().map(|a| a.name).collect(), job, jobs: jobs(st).await, tbw: tbw_all(st, sw_busy).await, gateway: gw, ..Default::default() };
     let names = names(st);
     for a in nodes_here() {
@@ -682,11 +682,8 @@ fn checks(n: &MsNode, tbw: Option<&MsTbw>, gw: Option<&MsGateway>) -> Vec<MsChec
             add("warn", format!("ark-tbw: {}", t.error));
         }
     }
-    if let Some(g) = gw.filter(|g| !g.updating) {
-        let ok = g.status.as_ref().is_some_and(|s| s.ok);
-        if let Some(p) = g.status.as_ref().map_or(Some(&g.error), |s| s.problems.first()) {
-            add(if ok { "warn" } else { "fail" }, format!("ark-gateway: {p}"));
-        }
+    if let Some((level, text)) = gw.and_then(gateway::check) {
+        add(level, text);
     }
     v.sort_by_key(|c| if c.level == "fail" { 0 } else { 1 });
     // Nothing wrong so far, but not all is read again yet: no verdict.
@@ -1162,7 +1159,7 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
     let mut cur: HashMap<&str, String> = HashMap::new();
     for part in cursor.split('|').filter(|p| !p.is_empty()) {
         let (k, v) = part.split_once(':').context("bad cursor")?;
-        if v.len() > 512 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-:".contains(&b)) {
+        if !cursor_ok(v) {
             bail!("bad cursor");
         }
         let k = ["o", "e", "j", "g"].into_iter().find(|x| *x == k).context("bad cursor")?;
@@ -1193,39 +1190,52 @@ pub async fn logs(st: &State, user: &str, sources: &[String], cursor: &str, line
         if !sources.contains(&src) {
             continue;
         }
-        let mut c = std::process::Command::new("/usr/bin/journalctl");
-        c.args(["--no-pager", "-o", "json", "-n", &lines.to_string()]);
-        if let Some(j) = cur.get(key) {
-            c.arg(format!("--after-cursor={j}"));
-        }
-        if src == "ark-gateway" {
-            c.arg(format!("_SYSTEMD_UNIT={}", gateway::UNIT));
+        let unit = if src == "ark-gateway" {
+            vec![format!("_SYSTEMD_UNIT={}", gateway::UNIT)]
         } else if tbw_service(&a) == "user" {
-            c.args([format!("_SYSTEMD_USER_UNIT={TBW_UNIT}"), format!("_UID={}", a.uid)]);
+            vec![format!("_SYSTEMD_USER_UNIT={TBW_UNIT}"), format!("_UID={}", a.uid)]
         } else {
-            c.arg(format!("_SYSTEMD_UNIT={TBW_UNIT}"));
-        }
-        let o = output(c, Duration::from_secs(15)).await?;
-        let mut last = cur.get(key).cloned().unwrap_or_default();
-        for l in String::from_utf8_lossy(&o.stdout).lines() {
-            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
-            if let Some(c) = v["__CURSOR"].as_str() {
-                last = c.to_string();
-            }
-            let msg = match &v["MESSAGE"] {
-                Value::String(s) => s.clone(),
-                Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect::<Vec<_>>()).to_string(),
-                _ => continue,
-            };
-            let t = v["__REALTIME_TIMESTAMP"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) / 1000;
-            out.push(IceLogLine { t, role: src.into(), msg: strip_ansi(&msg) });
-        }
+            vec![format!("_SYSTEMD_UNIT={TBW_UNIT}")]
+        };
+        let last = journal(&unit, src, cur.get(key).map(String::as_str), lines, &mut out).await?;
         if !last.is_empty() {
             next.push(format!("{key}:{last}"));
         }
     }
     out.sort_by_key(|l| l.t);
     Ok((out, next.join("|")))
+}
+
+/// A journal cursor a page sent back: `journalctl --after-cursor` gets it as it is.
+pub(crate) fn cursor_ok(v: &str) -> bool {
+    v.len() <= 512 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"=;_-:".contains(&b))
+}
+
+/// The newest `lines` of a service's journal, or what came after `cursor`, into `out`; and
+/// the new cursor ("" when there's nothing yet).
+pub(crate) async fn journal(unit: &[String], role: &str, cursor: Option<&str>, lines: usize, out: &mut Vec<IceLogLine>) -> Result<String> {
+    let mut c = std::process::Command::new("/usr/bin/journalctl");
+    c.args(["--no-pager", "-o", "json", "-n", &lines.to_string()]);
+    if let Some(j) = cursor {
+        c.arg(format!("--after-cursor={j}"));
+    }
+    c.args(unit);
+    let o = output(c, Duration::from_secs(15)).await?;
+    let mut last = cursor.unwrap_or_default().to_string();
+    for l in String::from_utf8_lossy(&o.stdout).lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        if let Some(c) = v["__CURSOR"].as_str() {
+            last = c.to_string();
+        }
+        let msg = match &v["MESSAGE"] {
+            Value::String(s) => s.clone(),
+            Value::Array(b) => String::from_utf8_lossy(&b.iter().filter_map(|x| x.as_u64().map(|x| x as u8)).collect::<Vec<_>>()).to_string(),
+            _ => continue,
+        };
+        let t = v["__REALTIME_TIMESTAMP"].as_str().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0) / 1000;
+        out.push(IceLogLine { t, role: role.into(), msg: strip_ansi(&msg) });
+    }
+    Ok(last)
 }
 
 /// Complete lines after `pos` (inode, offset), or the file's last `lines` when there's no

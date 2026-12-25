@@ -1069,7 +1069,7 @@ export interface MsOverview {
   jobs: IceJob[];
   tbw: MsTbw[];
   job: SoftwareJob | null;
-  /** null where ark-gateway isn't installed. */
+  /** null where ark-gateway isn't installed for Mainsail. */
   gateway: MsGateway | null;
 }
 
@@ -1235,6 +1235,10 @@ export interface ArkOverview {
   nodes: ArkNode[];
   jobs: IceJob[];
   tbw: C3Tbw[];
+  /** An ark-gateway command that runs or just ran. */
+  job: SoftwareJob | null;
+  /** null where ark-gateway isn't installed for Core. */
+  gateway: MsGateway | null;
 }
 
 export interface ArkNode {
