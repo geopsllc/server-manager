@@ -448,7 +448,7 @@
   .trio { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .trio > :global(.card) { grid-column: auto !important; }
   @media (max-width: 1240px) { .trio { grid-template-columns: minmax(0, 1fr); } }
-  @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span 6 !important; } }
+  @media (max-width: 1100px) { .grid > :global(.card) { grid-column: span max(6, var(--span)) !important; } }
   @media (max-width: 700px) { .grid > :global(.card) { grid-column: span 12 !important; } }
   .node { margin-bottom: 22px; }
   .node-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0 12px; }
