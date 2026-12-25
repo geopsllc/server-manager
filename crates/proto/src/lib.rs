@@ -2287,6 +2287,9 @@ pub struct IceNode {
     /// The account's root-control version ("" = not installed in ~/root-control).
     #[serde(default)]
     pub tool: String,
+    /// That root-control has `restart safe`.
+    #[serde(default)]
+    pub safe_restart: bool,
     /// `root-control update`: installed and available versions, checked in the background.
     #[serde(default)]
     pub updates: Option<IceUpdates>,

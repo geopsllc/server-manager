@@ -16,7 +16,7 @@
   import JobPopup from '../lib/JobPopup.svelte';
   import MsDialog, { type MsDialogKind } from '../lib/MsDialog.svelte';
   import { JobView } from '../lib/jobview.svelte';
-  import { bytes, duration } from '../lib/format';
+  import { atLeast, bytes, duration } from '../lib/format';
   import type { IceJob, IceVersion, Me, MsNode, MsOverview, MsTbw } from '../lib/types';
 
   let { me }: { me: Me } = $props();
@@ -158,7 +158,11 @@
   }
   const problems = (n: MsNode) => n.checks.filter((c) => c.level !== 'ok');
   /** core-control 5.1 updates Mainsail without sudo and takes the mnemonic on stdin. */
-  const oldTool = (n: MsNode) => !!n.tool_version && parseFloat(n.tool_version) < 5.1;
+  const oldTool = (n: MsNode) => !!n.tool_version && !atLeast(n.tool_version, '5.1');
+  /** 5.5 has `restart safe`; from 5.6 `update core` ends with one. */
+  const safe = (n: MsNode) => !!n.tool_version && atLeast(n.tool_version, '5.5');
+  const askUpdate = (n: MsNode, to = '') =>
+    `Update Mainsail${to && ` to ${to}`}? It then restarts${atLeast(n.tool_version, '5.6') ? ' between proposer turns' : ' at once'}.`;
   const OLD = 'Update core-control first: from 5.1 it runs this without a terminal';
 </script>
 
@@ -217,7 +221,7 @@
               {#if u.tool.state === 'update'}<span>core-control has newer commits</span>{/if}
             </span>
             {#if u.tool.state === 'update'}<button class="primary sm nw" disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>{/if}
-            {#if u.core.state === 'update'}<button class="primary sm nw" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], `Update Mainsail to ${u.core.available}? core-control installs it and restarts Mainsail.`)}>Update Mainsail…</button>{/if}
+            {#if u.core.state === 'update'}<button class="primary sm nw" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], askUpdate(n, u.core.available))}>Update Mainsail…</button>{/if}
           </div>
         {/if}
 
@@ -335,7 +339,7 @@
                 {@const u = n.updates}
                 {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
                   <VersionPill name="core-control" v={u.tool} at={u.at} busy={busy(n.user)} update={() => runJob(n.user, ['update', 'self'])} />
-                  <VersionPill name="Mainsail" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], 'Update Mainsail? core-control installs the newest release and restarts it.')} />
+                  <VersionPill name="Mainsail" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], askUpdate(n))} />
                 {/if}
               {:else if n.tool}
                 <span class="pill" title="Checking for updates…">core-control {n.tool_version}{n.tool_branch ? ` · ${n.tool_branch}` : ''}</span>
@@ -375,6 +379,9 @@
                 <h3>Maintenance</h3>
                 <div class="btns2">
                   <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
+                  {#if safe(n) && n.secret && p?.status === 'online'}
+                    <button disabled={busy(n.user)} title="ccontrol restart safe: waits for a long enough gap between proposer turns" onclick={() => runJob(n.user, ['restart', 'safe'], 'Restart Mainsail between proposer turns?')}>Safe restart…</button>
+                  {/if}
                 </div>
               </div>
               {/if}

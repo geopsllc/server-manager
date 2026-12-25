@@ -766,7 +766,7 @@ pub fn check_args(args: &[String]) -> Result<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = match a.as_slice() {
         ["start" | "restart" | "stop" | "status" | "logs" | "secret-clear"] => true,
-        ["update", "core" | "self" | "check"] => true,
+        ["restart", "safe"] | ["update", "core" | "self" | "check"] => true,
         ["tbw", x] => TBW_ACTIONS.contains(x),
         ["gateway", x] => gateway::action_ok(x),
         ["tbw-share", p] => percent_ok(p),
@@ -784,6 +784,7 @@ pub fn title(args: &[String]) -> String {
     match a.as_slice() {
         ["start"] => "Start Mainsail".into(),
         ["restart"] => "Restart Mainsail".into(),
+        ["restart", "safe"] => "Safe restart".into(),
         ["stop"] => "Stop Mainsail".into(),
         ["status"] => "Mainsail status".into(),
         ["logs"] => "Mainsail log".into(),
@@ -1031,7 +1032,7 @@ job() {{
       keep=$5; [ "$keep" = - ] && keep=""
       TBW_VALIDATOR="$2" TBW_API="$api" TBW_SHARE="$4" TBW_KEEP="$keep" /bin/bash "$f" --rootless -y; r=$?
       rm -f "$f"; return $r ;;
-    *) step "ccontrol $1"; cc "$@" ;;
+    *) step "ccontrol $*"; cc "$@" ;;
   esac
 }}
 job "$@""#
@@ -1576,7 +1577,7 @@ mod tests {
     #[test]
     fn args() {
         let a = |v: &[&str]| check_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_ok();
-        assert!(a(&["restart"]) && a(&["update", "core"]) && a(&["tbw", "pay-now"]) && a(&["tbw-share", "55.5"]));
+        assert!(a(&["restart"]) && a(&["restart", "safe"]) && !a(&["restart", "all"]) && a(&["update", "core"]) && a(&["tbw", "pay-now"]) && a(&["tbw-share", "55.5"]));
         assert!(a(&["tbw-install", "lighthouse", "https://testnet.mainsailhq.com/api", "50", "-"]));
         assert!(!a(&["secret-set"]) && !a(&["update", "core", "x"]) && !a(&["tbw", "cancel-payout"]) && !a(&["tbw-share", "101"]) && !a(&["tbw-share", "5.555"]));
         assert!(!a(&["tbw-install", "Bad Name", "-", "50", "-"]) && !a(&["tbw-install", "lighthouse", "-", "50", "0x12"]));

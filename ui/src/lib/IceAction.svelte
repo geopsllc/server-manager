@@ -11,6 +11,8 @@
     heartwood?: { installed: string; available: string } | null;
     /** none | present | signed */
     signing_record?: string;
+    /** That root-control has `restart safe`, which its update then ends with. */
+    safe_restart?: boolean;
   }
 </script>
 
@@ -306,7 +308,7 @@
       {#if rollback}
         <p class="muted">Runs <span class="mono">root-control update core --rollback</span>: puts the previous Heartwood back and restarts the running roles. A forger that was stopped stays stopped.</p>
       {:else}
-      <p class="muted">Runs <span class="mono">root-control update core</span> (nothing happens if that release is installed), which hands over to <span class="mono">heartwood update</span>: it checks the signed release, swaps the binary (keeping the old one as <span class="mono">heartwood.prev</span>), restarts the relay, waits for it to sync, then restarts a forger that was running. The forger misses slots while it's down. Read the release announcement first: it lists activation heights and store layout changes.</p>
+      <p class="muted">{node?.safe_restart ? 'Installs the release, then restarts between forging slots.' : 'Installs the release and restarts at once: the forger misses slots.'} Read its announcement first.</p>
       <div class="row2">
         <label>
           Release tag
@@ -314,7 +316,7 @@
         </label>
         <label>
           Sync wait (seconds)
-          <input class="mono" placeholder="900" bind:value={syncWait} inputmode="numeric" />
+          <input class="mono" placeholder="1800" bind:value={syncWait} inputmode="numeric" />
         </label>
       </div>
       <label class="check"><input type="checkbox" bind:checked={backupDb} /> Copy the database first <span class="hint">(stops the node for the copy; needs free space for a second copy)</span></label>

@@ -88,7 +88,7 @@
   const tbwBusy = (t: IceTbw) => !!ov?.jobs.some((j) => j.user === t.user && j.running);
   /** root-tbw on an account with no node here (a separate payout host). */
   let looseTbw = $derived(ov ? (ov.tbw ?? []).filter((t) => !ov!.nodes.some((n) => tbwOf(n).includes(t))) : []);
-  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood, signing_record: n.signing_record });
+  const target = (n: IceNode): IceTarget => ({ user: n.user, network: n.network, address: n.address, relay: relayRole(n), p2p_port: n.p2p_port, firewall: n.firewall, heartwood: n.updates?.heartwood, signing_record: n.signing_record, safe_restart: n.safe_restart });
   const hasUpdate = (n: IceNode) => n.updates?.tool.state === 'update' || n.updates?.heartwood.state === 'update';
   function open(kind: IceKind, n: IceNode | null, service?: 'start' | 'stop' | 'restart') {
     dlg = { kind, node: n ? target(n) : null, service };
@@ -432,6 +432,9 @@
                     <button disabled={busy(n)} onclick={() => quick(n, ['status'])}>Status</button>
                     <button disabled={busy(n)} onclick={() => open('service', n, 'start')}>Start…</button>
                     <button disabled={busy(n)} onclick={() => open('service', n, 'restart')}>Restart…</button>
+                    {#if n.safe_restart && ru?.active === 'active' && fu?.active === 'active'}
+                      <button disabled={busy(n)} title="root-control restart safe: waits for a long enough gap between forging slots" onclick={() => confirm('Restart the relay and forger between forging slots?') && quick(n, ['restart', 'safe'])}>Safe restart…</button>
+                    {/if}
                     <button class="danger" disabled={busy(n)} onclick={() => open('service', n, 'stop')}>Stop…</button>
                   {/if}
                 </div>

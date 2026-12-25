@@ -195,6 +195,10 @@ fn tool_version(a: &Account) -> String {
     let text = std::fs::read_to_string(tool_path(a)).unwrap_or_default();
     text.lines().find_map(|l| l.strip_prefix("TOOL_VERSION=")).map(|v| v.trim().trim_matches(['"', '\'']).to_string()).unwrap_or_default()
 }
+/// Whether it has `restart safe` (its version number doesn't tell).
+fn safe_restart(a: &Account) -> bool {
+    std::fs::read_to_string(tool_path(a)).is_ok_and(|t| t.contains("\ncmd_restart_safe()"))
+}
 fn unit_name(net: &str, role: &str) -> String {
     format!("heartwood-{net}-{role}.service")
 }
@@ -337,6 +341,7 @@ async fn node(st: &'static State, a: &Account, n: &'static Net) -> IceNode {
         forger_service: forger_service(a, n.name),
         forger_relays: forger_relays(&conf),
         tool: tool_version(a),
+        safe_restart: safe_restart(a),
         ..Default::default()
     };
     nd.version = version(st, &key, a, n).await;
@@ -1070,6 +1075,7 @@ pub fn title(args: &[String]) -> String {
         "log-level" => "Log level".into(),
         "start" => what("Start"),
         "stop" => what("Stop"),
+        "restart" if args.get(1).is_some_and(|a| a == "safe") => "Safe restart".into(),
         "restart" => what("Restart"),
         "update" => match args.get(1).map(String::as_str) {
             Some("self") => "Update root-control".into(),
@@ -1637,6 +1643,7 @@ mod tests {
     fn titles() {
         let t = |v: &[&str]| title(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(t(&["restart", "relay"]), "Restart the relay");
+        assert_eq!(t(&["restart", "safe"]), "Safe restart");
         assert_eq!(t(&["stop", "all"]), "Stop the relay and forger");
         assert_eq!(t(&["install-relay"]), "Install the relay");
     }

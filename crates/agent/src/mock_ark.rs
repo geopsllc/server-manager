@@ -34,7 +34,7 @@ pub fn overview(st: &State) -> ArkOverview {
     // ARK forges a block every 8 s.
     let height = 38_132_867 + ((t - 1_797_440_000).max(0) / 8) as u64;
     let core = if ran(st, &["update", "core"]) { "3.9.2" } else { "3.9.1" };
-    let tool = if ran(st, &["update", "self"]) { "4.2 (22688ef)" } else { "4.1 (ec51b0c)" };
+    let tool = if ran(st, &["update", "self"]) { "4.5 (476d92c)" } else { "4.4 (b261335)" };
     let v = |installed: &str, available: &str| IceVersion { installed: installed.into(), available: available.into(), state: if installed == available { "current" } else { "update" }.into(), note: String::new() };
     let secret = !ran(st, &["secret-clear"]) || ran(st, &["secret-set"]);
     let relay_on = !stopped(st, "relay");
@@ -91,7 +91,7 @@ pub fn overview(st: &State) -> ArkOverview {
             active: 51,
         }),
         validator_error: String::new(),
-        updates: Some(MsUpdates { tool: v(tool, "4.2 (22688ef)"), core: v(core, "3.9.2"), at: t - 600, error: String::new() }),
+        updates: Some(MsUpdates { tool: v(tool, "4.5 (476d92c)"), core: v(core, "3.9.2"), at: t - 600, error: String::new() }),
         tbw_mismatch: String::new(),
         consensus: Some(MsConsensus {
             round: (height - 1) / 51 + 1,
@@ -208,13 +208,14 @@ fn mock_paid(t: i64) -> proto::C3Paid {
 fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
-        ["update", "core"] => vec![("ccontrol update core", "⠋ Updating Core"), ("", "✔ Updating Core (1m 12s)\nCore updated. When ready, run 'ccontrol restart' to load it.")],
-        ["update", "self"] => vec![("ccontrol update self", "Updating ec51b0c..22688ef\nFast-forward\n functions.sh | 14 +++++++++-----")],
-        ["update", "check"] => vec![("ccontrol update check", "core-control v4.1 hash: ec51b0c status: stale\n\nark-core v3.9.1 remote: v3.9.2 status: stale")],
+        ["update", "core"] => vec![("ccontrol update core", "⠋ Updating Core"), ("", "✔ Updating Core (1m 12s)\n✔ Restarting Core (0m 6s)\nAll Done!")],
+        ["update", "self"] => vec![("ccontrol update self", "Updating b261335..476d92c\nFast-forward\n functions.sh | 14 +++++++++-----")],
+        ["update", "check"] => vec![("ccontrol update check", "core-control v4.4 hash: b261335 status: stale\n\nark-core v3.9.1 remote: v3.9.2 status: stale")],
         ["status", _] => vec![("ccontrol status all", "ark-core v3.9.1 relay: online forger: online")],
         ["logs"] => vec![("The last 100 lines of pm2's ark-relay log", "[2026-12-16 10:00:01.120] INFO : Received 1 transaction from 198.51.100.24"), ("The last 100 lines of pm2's ark-forger log", "[2026-12-16 09:59:12.441] INFO : Forged new block 1a2b3c4d by validator: lighthouse")],
         ["secret-set"] => vec![("ccontrol secret set - (the passphrase comes on stdin)", "All Done!\nThe forger uses it once it restarts: restart the forger when it suits you.")],
         ["secret-clear"] => vec![("ccontrol secret clear", "All Done!")],
+        ["restart", "safe"] => vec![("ccontrol restart safe", "  Next slot: 14:32:08, in 9m 12s\n✔ Gap found (0m 3s)\n✔ Restarting Core (0m 6s)\n✔ Forging again (5m 21s)\nAll Done!")],
         ["start" | "restart" | "stop", _] => vec![("ccontrol", "All Done!")],
         ["tbw", _] => vec![("pm2 tbw pay", "[PM2] Applying action on app [tbw](ids: [ 3 ])\n[PM2] [tbw](3) ✓\n[PM2] [pay](4) ✓")],
         _ => vec![("ccontrol", "All Done!")],

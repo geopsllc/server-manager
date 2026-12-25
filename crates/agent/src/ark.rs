@@ -1048,7 +1048,7 @@ fn secret_file(a: &Account) -> PathBuf {
 pub fn check_args(args: &[String]) -> Result<()> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     let ok = match a.as_slice() {
-        ["start" | "restart" | "stop" | "status", "relay" | "forger" | "all"] => true,
+        ["start" | "restart" | "stop" | "status", "relay" | "forger" | "all"] | ["restart", "safe"] => true,
         ["logs" | "secret-clear"] => true,
         ["update", "core" | "self" | "check"] => true,
         ["tbw", "start" | "stop" | "restart"] => true,
@@ -1069,6 +1069,7 @@ pub fn title(args: &[String]) -> String {
     };
     match a.as_slice() {
         ["start", w] => format!("Start {}", what(w)),
+        ["restart", "safe"] => "Safe restart".into(),
         ["restart", w] => format!("Restart {}", what(w)),
         ["stop", w] => format!("Stop {}", what(w)),
         ["status", _] => "Core status".into(),
@@ -1428,7 +1429,7 @@ mod tests {
     #[test]
     fn args() {
         let a = |v: &[&str]| check_args(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_ok();
-        assert!(a(&["restart", "forger"]) && a(&["stop", "all"]) && a(&["update", "core"]) && a(&["tbw", "restart"]) && a(&["logs"]));
+        assert!(a(&["restart", "forger"]) && a(&["restart", "safe"]) && !a(&["restart", "safe", "dry"]) && a(&["stop", "all"]) && a(&["update", "core"]) && a(&["tbw", "restart"]) && a(&["logs"]));
         assert!(!a(&["restart"]) && !a(&["secret-set"]) && !a(&["update", "core", "x"]) && !a(&["tbw", "delete"]) && !a(&["database", "clear"]));
         assert_eq!(title(&["restart".into(), "forger".into()]), "Restart the forger");
     }

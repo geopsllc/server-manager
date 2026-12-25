@@ -24,8 +24,10 @@ pub const COLS: u16 = 110;
 pub const ROWS: u16 = 34;
 /// The first argument that makes this binary the helper.
 pub const ARG: &str = "job-pty";
-/// At most this much of a long log is replayed.
+/// At most this much of a long log is replayed, once its overwritten lines are left out.
 const REPLAY: u64 = 1 << 20;
+/// At most this much of it is read for that.
+const REPLAY_READ: u64 = 32 << 20;
 const POLL: Duration = Duration::from_millis(120);
 /// How many checks in a row (a second apart) must find the unit stopped, with no exit code
 /// in its log, before the job counts as stopped.
@@ -177,6 +179,18 @@ pub fn plain(text: &str) -> Vec<String> {
     strip_ansi(text).lines().map(|l| l.rsplit('\r').find(|s| !s.is_empty()).unwrap_or("").to_string()).collect()
 }
 
+/// Without what a line showed before it was erased and drawn again (a spinner that waits
+/// for minutes redraws its line ten times a second); a terminal ends up the same.
+fn settled(data: &[u8]) -> Vec<u8> {
+    const ERASE: &[u8] = b"\r\x1b[K";
+    let mut out = Vec::with_capacity(data.len().min(REPLAY as usize));
+    for line in data.split_inclusive(|b| *b == b'\n') {
+        let from = line.windows(ERASE.len()).rposition(|w| w == ERASE).unwrap_or(0);
+        out.extend_from_slice(&line[from..]);
+    }
+    out
+}
+
 // ---------- following ----------
 
 pub enum Input {
@@ -267,15 +281,23 @@ impl Reader {
                 if *self.inode.get_or_insert(m.ino()) != m.ino() || m.len() < self.at {
                     return Read::Gone;
                 }
-                if first && m.len() > REPLAY {
-                    self.at = m.len() - REPLAY;
+                if first {
+                    self.at = m.len().saturating_sub(REPLAY_READ);
                 }
                 let mut b = vec![];
-                if f.seek(SeekFrom::Start(self.at)).is_err() || f.take(REPLAY).read_to_end(&mut b).is_err() {
+                if f.seek(SeekFrom::Start(self.at)).is_err() || f.take(if first { REPLAY_READ } else { REPLAY }).read_to_end(&mut b).is_err() {
                     return Read::New(vec![]);
                 }
-                let skip = if first && self.at > 0 { b.iter().position(|c| *c == b'\n').map_or(0, |i| i + 1) } else { 0 };
+                let mut cut = first && self.at > 0;
                 self.at += b.len() as u64;
+                if first {
+                    b = settled(&b);
+                    let over = b.len().saturating_sub(REPLAY as usize);
+                    cut |= over > 0;
+                    b.drain(..over);
+                }
+                // Cut short: from the start of a line.
+                let skip = if cut { b.iter().position(|c| *c == b'\n').map_or(0, |i| i + 1) } else { 0 };
                 b.drain(..skip);
                 Read::New(b)
             }
@@ -405,6 +427,15 @@ mod tests {
         let mut r = Reader { at: 0, inode: None };
         let Read::New(b) = r.read(&src) else { panic!() };
         assert!(b.starts_with(b"0123456789\n") && b.len() <= REPLAY as usize && b.len() > REPLAY as usize - 20);
+        // A spinner that waited for hours: the steps before it are still there.
+        let frames: String = (0..100_000).map(|i| format!("\r\x1b[K\x1b[36m⠋\x1b[0m Waiting for a gap {i}s")).collect();
+        std::fs::write(&p, format!("## Safe restart\n==> restart safe\r\n✔ Read the slots\r\n\x1b[?25l{frames}")).unwrap();
+        assert!(std::fs::metadata(&p).unwrap().len() > 2 * REPLAY);
+        let mut r = Reader { at: 0, inode: None };
+        let Read::New(b) = r.read(&src) else { panic!() };
+        assert_eq!(plain(&String::from_utf8(b).unwrap()), ["## Safe restart", "==> restart safe", "✔ Read the slots", "⠋ Waiting for a gap 99999s"]);
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"\r\x1b[Kdone\n").unwrap();
+        assert!(matches!(r.read(&src), Read::New(b) if b == b"\r\x1b[Kdone\n"));
         std::fs::remove_file(&p).unwrap();
     }
 }

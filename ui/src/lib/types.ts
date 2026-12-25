@@ -925,6 +925,8 @@ export interface IceNode {
   p2p_port: number;
   /** root-control's version for the account ("" = not installed). */
   tool?: string;
+  /** That root-control has `restart safe`. */
+  safe_restart?: boolean;
   /** `root-control update`, checked in the background. */
   updates?: IceUpdates | null;
   /** Parts whose last values are too old to judge: doctor. */

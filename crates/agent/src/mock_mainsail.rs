@@ -62,7 +62,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
     let last = st.mock_ran.lock().unwrap().iter().rev().find(|a| a.len() == 1 && ["start", "stop", "restart"].contains(&a[0].as_str())).cloned();
     let stopped = last.is_some_and(|a| a[0] == "stop") && ran(st, &["stop"]);
     let core = if ran(st, &["update", "core"]) { "0.0.1-rc.10" } else { "0.0.1-rc.9" };
-    let tool = if ran(st, &["update", "self"]) { "5.1 (2942a11)" } else { "5.0 (bb657d6)" };
+    let tool = if ran(st, &["update", "self"]) { "5.6 (eb1d304)" } else { "5.5 (3b3d2b1)" };
     let v = |installed: &str, available: &str| IceVersion { installed: installed.into(), available: available.into(), state: if installed == available || available.is_empty() { "current" } else { "update" }.into(), note: String::new() };
     let secret = !ran(st, &["secret-clear"]) || ran(st, &["secret-set"]);
     let upgrading = job.as_ref().is_some_and(|j| j.running);
@@ -126,7 +126,7 @@ pub fn overview(st: &State, job: Option<SoftwareJob>) -> MsOverview {
             active: 51,
         }),
         validator_error: String::new(),
-        updates: Some(MsUpdates { tool: v(tool, "5.1 (2942a11)"), core: v(core, "0.0.1-rc.10"), at: t - 600, error: String::new() }),
+        updates: Some(MsUpdates { tool: v(tool, "5.6 (eb1d304)"), core: v(core, "0.0.1-rc.10"), at: t - 600, error: String::new() }),
         checks: vec![],
         updating: vec![],
     };
@@ -224,8 +224,9 @@ fn script(args: &[String]) -> Vec<(&'static str, &'static str)> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     match a.as_slice() {
         ["update", "core"] => vec![("ccontrol update core", "✔ Updating Mainsail (1m 12s)\n✔ Restarting Mainsail (0m 4s)\nAll Done!")],
-        ["update", "self"] => vec![("ccontrol update self", "Updating bb657d6..2942a11\nFast-forward\n ccontrol.sh | 41 ++++++++++++----\nAll Done!")],
-        ["update", _] => vec![("ccontrol update check", "core-control v5.0 hash: bb657d6 status: stale\nmainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.10 status: stale")],
+        ["update", "self"] => vec![("ccontrol update self", "Updating 3b3d2b1..eb1d304\nFast-forward\n ccontrol.sh | 41 ++++++++++++----\nAll Done!")],
+        ["update", _] => vec![("ccontrol update check", "core-control v5.5 hash: 3b3d2b1 status: stale\nmainsail v0.0.1-rc.9 remote (rc): v0.0.1-rc.10 status: stale")],
+        ["restart", "safe"] => vec![("ccontrol restart safe", "✔ Safe moment found (0m 41s)\n✔ Restarting Mainsail (0m 4s)\nAll Done!")],
         ["logs"] => vec![("The last 200 lines of pm2's mainsail log", "[2026-12-10 21:40:02.114] INFO : Block 24,823,371 committed (round 0)\n[2026-12-10 21:40:10.208] INFO : Block 24,823,372 committed (round 0)")],
         ["secret-set"] => vec![("ccontrol secret set - (the mnemonic comes on stdin)", "All Done! Mainsail restarted with the new secret.")],
         ["secret-clear"] => vec![("ccontrol secret clear", "All Done!")],

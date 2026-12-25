@@ -2,7 +2,7 @@
   /** ARK Core v3 nodes on this server, run by core-control (the account's clone in
    * ~/core-control, the relay and forger in the account's pm2), and core3-tbw, the
    * validator's reward sharing. Commands run as jobs under the node's account; Core is only
-   * restarted by its Restart buttons (a restart costs a round of syncing), and what needs
+   * restarted by its Restart buttons and by core-control's update (from 4.5), and what needs
    * sudo (installing, removing, system updates, a Node.js switch) stays in a terminal. */
   import VersionPill from '../lib/VersionPill.svelte';
   import { onMount } from 'svelte';
@@ -14,7 +14,7 @@
   import IceJobCard from '../lib/IceJob.svelte';
   import IceLogs from '../lib/IceLogs.svelte';
   import JobChip from '../lib/JobChip.svelte';
-  import { bytes, duration } from '../lib/format';
+  import { atLeast, bytes, duration } from '../lib/format';
   import type { ArkNode, ArkOverview, IceJob, IceVersion, Me, MsProcess } from '../lib/types';
 
   let { me }: { me: Me } = $props();
@@ -145,8 +145,12 @@
   const problems = (n: ArkNode) => n.checks.filter((c) => c.level !== 'ok');
   const online = (p: MsProcess | null) => p?.status === 'online';
   /** core-control 4.2 updates Core without sudo (but for a Node.js switch) and takes the passphrase on stdin. */
-  const oldTool = (n: ArkNode) => !!n.tool_version && parseFloat(n.tool_version) < 4.2;
+  const oldTool = (n: ArkNode) => !!n.tool_version && !atLeast(n.tool_version, '4.2');
   const OLD = 'Update core-control first: from 4.2 it runs this without a terminal';
+  /** 4.4 has `restart safe`; from 4.5 `update core` ends with one. */
+  const safe = (n: ArkNode) => !!n.tool_version && atLeast(n.tool_version, '4.4');
+  const askUpdate = (n: ArkNode, to = '') =>
+    `Update Core${to && ` to ${to}`}? ${atLeast(n.tool_version, '4.5') ? 'It then restarts between forging slots.' : "core-control doesn't restart Core: restart it yourself afterwards."}`;
   const RESTART = 'A restart costs Core a round of syncing: time it so the forger misses no slot.';
 </script>
 
@@ -203,7 +207,7 @@
               {#if u.tool.state === 'update'}<span>core-control has newer commits</span>{/if}
             </span>
             {#if u.tool.state === 'update'}<button class="primary sm nw" disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'self'])}>Update core-control</button>{/if}
-            {#if u.core.state === 'update'}<button class="primary sm nw" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], `Update Core to ${u.core.available}? core-control installs it but doesn't restart Core: restart it yourself when it suits you.`)}>Update Core…</button>{/if}
+            {#if u.core.state === 'update'}<button class="primary sm nw" disabled={busy(n.user) || oldTool(n)} title={oldTool(n) ? OLD : ''} onclick={() => runJob(n.user, ['update', 'core'], askUpdate(n, u.core.available))}>Update Core…</button>{/if}
           </div>
         {/if}
 
@@ -317,7 +321,7 @@
                 {@const u = n.updates}
                 {#if u.error}<span class="pill warn" title={u.error}>couldn't check for updates</span>{:else}
                   <VersionPill name="core-control" v={u.tool} at={u.at} busy={busy(n.user)} update={() => runJob(n.user, ['update', 'self'])} />
-                  <VersionPill name="Core" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], "Update Core? core-control installs the newest release but doesn't restart Core: restart it yourself when it suits you.")} />
+                  <VersionPill name="Core" v={u.core} at={u.at} busy={busy(n.user)} blocked={oldTool(n) ? OLD : ''} update={() => runJob(n.user, ['update', 'core'], askUpdate(n))} />
                 {/if}
               {:else if n.tool}
                 <span class="pill" title="Checking for updates…">core-control {n.tool_version}{n.tool_branch ? ` · ${n.tool_branch}` : ''}</span>
@@ -363,6 +367,9 @@
                 <h3>Maintenance</h3>
                 <div class="btns2">
                   <button disabled={busy(n.user)} onclick={() => runJob(n.user, ['update', 'check'])}>Check for updates</button>
+                  {#if safe(n) && online(r) && online(f)}
+                    <button disabled={busy(n.user)} title="ccontrol restart safe: waits for a long enough gap between forging slots" onclick={() => runJob(n.user, ['restart', 'safe'], 'Restart Core between forging slots?')}>Safe restart…</button>
+                  {/if}
                 </div>
               </div>
               {/if}

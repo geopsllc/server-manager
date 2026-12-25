@@ -171,3 +171,12 @@ export function heatColor(p: number): string {
 export function tempPct(c: number): number {
   return Math.min(100, Math.max(3, ((c - 20) / 75) * 100));
 }
+
+/** Whether a version ("4.10", "0.1.2") is `min` or newer. */
+export function atLeast(version: string, min: string): boolean {
+  const [a, b] = [version, min].map((v) => v.split('.').map((x) => parseInt(x) || 0));
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+}
