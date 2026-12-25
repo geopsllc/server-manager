@@ -31,6 +31,8 @@
 
   const ROLES = untrack(() => sources);
   const MAX = 3000;
+  /** The name column fits the longest source. */
+  const nameW = `${Math.max(...ROLES.map((r) => r.id.length))}ch`;
 
   let roles = $state<string[]>(untrack(() => selected ?? ROLES.map((r) => r.id)));
   let lines = $state<IceLogLine[]>([]);
@@ -109,7 +111,7 @@
       <button class="ghost sm" onclick={() => (paused = !paused)}><Icon name={paused ? 'play' : 'pause'} size={14} /> {paused ? 'Resume' : 'Pause'}</button>
       <button class="ghost sm" onclick={onclose}><Icon name="x" size={15} /> Close</button>
     </div>
-    <div class="body" bind:this={box} onscroll={onScroll}>
+    <div class="body" style:--name={nameW} bind:this={box} onscroll={onScroll}>
       {#if err}<div class="bad">{err}</div>{/if}
       {#if !roles.length}
         <div class="faint">Pick a service above.</div>
@@ -132,6 +134,7 @@
   .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   .title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; margin-right: auto; }
   .title :global(svg) { color: var(--accent); }
+  .head button { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
   .faint { color: var(--faint); font-weight: 400; }
   .chips { display: flex; gap: 6px; }
   .chip { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: transparent; border: 1px solid var(--border-strong); color: var(--faint); }
@@ -143,9 +146,9 @@
   .role.ark-tbw { color: var(--ok); }
   .search { width: 180px; font-size: 12.5px; }
   .body { flex: 1; min-height: 0; overflow: auto; padding: 8px 14px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--bg-2); }
-  .line { display: grid; grid-template-columns: auto 52px 1fr; gap: 10px; color: var(--muted); }
+  .line { display: grid; grid-template-columns: auto var(--name) 1fr; gap: 10px; color: var(--muted); }
   .t { color: var(--faint); }
-  .role { color: var(--accent); text-align: right; }
+  .role { color: var(--accent); text-align: right; white-space: nowrap; }
   .role.forger { color: var(--ok); }
   .msg { white-space: pre-wrap; overflow-wrap: anywhere; }
   .line.bad .msg, .bad { color: var(--bad); }
