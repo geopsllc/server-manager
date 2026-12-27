@@ -8,6 +8,7 @@
 mod accounts;
 mod ark;
 mod auth;
+mod copy;
 mod disks;
 mod docker;
 mod exports;
