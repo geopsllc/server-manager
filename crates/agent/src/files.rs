@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use proto::{FsChoice, FsConflict, FsEntry, FsInfo, FsJob, FsJobAction, FsListing, FsOp, FsPlace};
 use tracing::warn;
+
+use crate::copy;
 
 const MAX_ENTRIES: usize = 30_000;
 /// Top-level folders that must never be deleted, moved or renamed.
@@ -1126,32 +1127,27 @@ impl<'a> Worker<'a> {
         let name = dst.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let part = dst.with_file_name(format!(".{name}.smpart"));
         let io = |e: std::io::Error| Some(anyhow::Error::from(e));
-        let mut input = File::open(src).map_err(io)?;
+        let input = File::open(src).map_err(io)?;
         let have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         let start = if self.resumed && have <= sm.len() { have } else { 0 };
         // O_NOFOLLOW: a symlink planted in a share (by an SMB user, say) must not redirect
         // a root-owned write to a system file.
-        let mut out = fs::OpenOptions::new().write(true).create(true).truncate(start == 0).custom_flags(libc::O_NOFOLLOW).open(&part).map_err(io)?;
+        let out = fs::OpenOptions::new().write(true).create(true).truncate(start == 0).custom_flags(libc::O_NOFOLLOW).open(&part).map_err(io)?;
         if start > 0 {
-            input.seek(SeekFrom::Start(start)).map_err(io)?;
-            out.seek(SeekFrom::Start(start)).map_err(io)?;
             self.progress(start, 0);
         }
-        let mut buf = vec![0u8; 1 << 20];
-        let mut wb = Writeback::new(start);
-        loop {
-            if self.checkpoint().is_err() {
+        let r = copy::copy(&input, &out, start, |n| {
+            self.progress(n, 0);
+            self.checkpoint()
+        });
+        match r {
+            Ok(()) => {}
+            Err(copy::Error::Stopped(_)) => {
                 drop(out);
                 fs::remove_file(&part).ok();
                 return Err(None);
             }
-            let n = input.read(&mut buf).map_err(io)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).map_err(io)?;
-            wb.wrote(&out, n as u64);
-            self.progress(n as u64, 0);
+            Err(copy::Error::Io(e)) => return Err(io(e)),
         }
         out.set_permissions(fs::Permissions::from_mode(sm.mode() & 0o7777)).map_err(io)?;
         out.set_modified(sm.modified().unwrap_or(SystemTime::now())).map_err(io)?;
@@ -1160,51 +1156,6 @@ impl<'a> Worker<'a> {
         self.own(&part, sm);
         fs::rename(&part, dst).map_err(io)?;
         Ok(())
-    }
-}
-
-/// Keeps a copy at most two windows ahead of the destination disk. Without it the kernel
-/// takes gigabytes into its cache at the source's speed, the bar reaches 100%, and the
-/// final sync then sits there while a slower disk (an HDD array, say) catches up.
-/// Pushing each window to disk as it fills and waiting for the one before it makes the
-/// progress, speed and ETA the disk's own, and the closing sync near instant.
-struct Writeback {
-    /// Bytes before this offset are on disk (or were already, when resuming).
-    synced: u64,
-    /// Writeback of `synced..queued` has been started.
-    queued: u64,
-    pos: u64,
-}
-
-impl Writeback {
-    const WINDOW: u64 = 32 << 20;
-
-    fn new(start: u64) -> Self {
-        Writeback { synced: start, queued: start, pos: start }
-    }
-
-    fn wrote(&mut self, f: &File, n: u64) {
-        self.pos += n;
-        if self.pos - self.queued < Self::WINDOW {
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let fd = f.as_raw_fd();
-            // Errors are left to the final sync_data, which reports them.
-            unsafe {
-                libc::sync_file_range(fd, self.queued as i64, (self.pos - self.queued) as i64, libc::SYNC_FILE_RANGE_WRITE);
-                if self.queued > self.synced {
-                    let all = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
-                    libc::sync_file_range(fd, self.synced as i64, (self.queued - self.synced) as i64, all);
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = f;
-        self.synced = self.queued;
-        self.queued = self.pos;
     }
 }
 
@@ -1251,6 +1202,50 @@ mod tests {
         wait_for(st, a, "done");
         assert_eq!(fs::read(root.join("d1/a.txt")).unwrap(), b"hello");
         assert!(st.queue.lock().unwrap().is_empty());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn pause_stop_and_resume() {
+        let root = std::env::temp_dir().join(format!("sm-pause-test-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        for d in ["src", "d1"] {
+            fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let st: &'static State = Box::leak(Box::new(State { root: root.clone(), mock: true, jobs: Mutex::default(), next_id: Mutex::new(1), store: None, queue: Mutex::default(), turn: Condvar::new() }));
+        // Empty space, so only as much is written as gets copied before the pause.
+        File::create(root.join("src/big")).unwrap().set_len(2 << 30).unwrap();
+        let part = root.join("d1/.big.smpart");
+        let id = st.transfer(FsOp::Copy, vec!["/src/big".into()], "/d1".into(), true).unwrap();
+        let done = || st.jobs()[0].done_bytes;
+        while done() == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        st.control(id, FsJobAction::Pause).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let at = done();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(at == done() && at < 2 << 30 && part.exists());
+        st.control(id, FsJobAction::Cancel).unwrap();
+        wait_for(st, id, "stopped");
+        assert!(!part.exists() && !root.join("d1/big").exists());
+        st.control(id, FsJobAction::Dismiss).unwrap();
+        // One cut off by a restart goes on after what already arrived.
+        fs::write(root.join("src/a"), vec![1u8; 20 << 20]).unwrap();
+        st.queue.lock().unwrap().push(999);
+        let id = st.transfer(FsOp::Copy, vec!["/src/a".into()], "/d1".into(), true).unwrap();
+        wait_for(st, id, "queued");
+        st.control(id, FsJobAction::Cancel).unwrap();
+        wait_for(st, id, "stopped");
+        st.queue.lock().unwrap().clear();
+        let job = st.job(id).unwrap();
+        job.cancel.store(false, Ordering::SeqCst);
+        job.info.lock().unwrap().state = "interrupted".into();
+        fs::write(root.join("d1/.a.smpart"), vec![2u8; 5000]).unwrap();
+        st.control(id, FsJobAction::Resume).unwrap();
+        wait_for(st, id, "done");
+        let got = fs::read(root.join("d1/a")).unwrap();
+        assert!(got.len() == 20 << 20 && got[..5000].iter().all(|&b| b == 2) && got[5000..].iter().all(|&b| b == 1));
         fs::remove_dir_all(&root).ok();
     }
 

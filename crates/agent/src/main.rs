@@ -7,6 +7,7 @@
 
 mod accounts;
 mod auth;
+mod copy;
 mod disks;
 mod docker;
 mod exports;
